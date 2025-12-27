@@ -208,4 +208,47 @@ export class DatabaseManager {
             });
         });
     }
+
+    // ✅ NEW: Get total number of UserOperations
+    async getTotalUserOps(): Promise<number> {
+        return new Promise((resolve, reject) => {
+            this.db.get(
+                'SELECT COUNT(*) as count FROM user_operations',
+                (err, row: any) => {
+                    if (err) {
+                        console.error('Error getting total UserOps:', err);
+                        resolve(0);
+                    } else {
+                        resolve(row?.count || 0);
+                    }
+                }
+            );
+        });
+    }
+
+    // ✅ NEW: Get count of successful UserOperations
+    async getSuccessfulOpsCount(): Promise<number> {
+        return new Promise((resolve, reject) => {
+            this.db.get(
+                "SELECT COUNT(*) as count FROM user_operations WHERE status = 'confirmed'",
+                (err, row: any) => {
+                    if (err) {
+                        console.error('Error getting successful UserOps:', err);
+                        resolve(0);
+                    } else {
+                        resolve(row?.count || 0);
+                    }
+                }
+            );
+        });
+    }
+
+    // ✅ NEW: Initialize method (already exists as initializeDatabase, but add this for compatibility)
+    async initialize(): Promise<void> {
+        return new Promise((resolve) => {
+            // Tables are already created in constructor
+            console.log('✅ Database initialized');
+            resolve();
+        });
+    }
 }

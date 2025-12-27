@@ -9,6 +9,10 @@ import { DatabaseManager } from '../database/DatabaseManager';
 import { RPCRequest, RPCResponse, UserOperation } from '../types/index';
 import { SendUserOperationMethod } from './methods/eth_sendUserOperation';
 import { MetricsCollector } from '../monitoring/MetricsCollector';
+import { handleDebugBundlerDumpMempool } from './methods/debug/debug_bundler_dumpMempool';
+import { handleDebugBundlerSendBundleNow } from './methods/debug/debug_bundler_sendBundleNow';
+import { handleDebugBundlerGetStats } from './methods/debug/debug_bundler_getStats';
+import { BundleExecutor } from '../executor/BundleExecutor';
 
 export class RPCServer {
     private app: Express;
@@ -19,22 +23,29 @@ export class RPCServer {
     private entryPointAddress: string;
     private metrics: MetricsCollector;
     private sendUserOperationMethod: SendUserOperationMethod;
+    private bundleExecutor: BundleExecutor | null = null;
+    private mempoolManager: MempoolManager;
+    private dbManager: DatabaseManager;
 
     constructor(
         port: number,
         validator: UserOperationValidator,
         mempool: MempoolManager,
         databaseManager: DatabaseManager,
-        entryPointAddress: string
+        entryPointAddress: string,
+        bundleExecutor?: BundleExecutor
     ) {
         this.app = express();
         this.port = port;
         this.validator = validator;
         this.mempool = mempool;
+        this.mempoolManager = mempool;
         this.db = databaseManager;
+        this.dbManager = databaseManager;
         this.entryPointAddress = entryPointAddress;
         this.metrics = new MetricsCollector();
-        
+        this.bundleExecutor = bundleExecutor || null;
+
         // Initialize RPC methods
         this.sendUserOperationMethod = new SendUserOperationMethod(
             validator,
@@ -42,7 +53,7 @@ export class RPCServer {
             this.metrics,
             entryPointAddress
         );
-        
+
         this.setupMiddleware();
         this.setupRoutes();
     }
@@ -50,27 +61,27 @@ export class RPCServer {
     private setupMiddleware(): void {
         // Security middleware
         this.app.use(helmet());
-        
+
         // CORS - allow all origins for development (restrict in production)
         this.app.use(cors({
             origin: '*',
             methods: ['GET', 'POST', 'OPTIONS'],
             allowedHeaders: ['Content-Type', 'Authorization']
         }));
-        
+
         // Body parsing with increased limits for batch requests
-        this.app.use(bodyParser.json({ 
+        this.app.use(bodyParser.json({
             limit: '10mb',
             verify: (req: any, res, buf) => {
                 req.rawBody = buf.toString();
             }
         }));
-        
-        this.app.use(bodyParser.urlencoded({ 
-            extended: true, 
-            limit: '10mb' 
+
+        this.app.use(bodyParser.urlencoded({
+            extended: true,
+            limit: '10mb'
         }));
-        
+
         // Logging
         this.app.use(morgan('combined', {
             stream: {
@@ -79,7 +90,7 @@ export class RPCServer {
                 }
             }
         }));
-        
+
         // Request logging middleware
         this.app.use((req: Request, res: Response, next) => {
             const requestId = Date.now().toString(36) + Math.random().toString(36).substr(2);
@@ -98,10 +109,10 @@ export class RPCServer {
                 entryPoint: this.entryPointAddress,
                 mempoolSize: this.mempool.getPendingCount(),
                 timestamp: new Date().toISOString(),
-                metrics: this.metrics.getMetrics(),
+                metrics: this.metrics.getMetricsApp(),
                 supportsBatch: true
             };
-            
+
             console.log('🏥 Health check:', { status: 'healthy', mempool: status.mempoolSize });
             res.json(status);
         });
@@ -109,7 +120,7 @@ export class RPCServer {
         // Metrics endpoint
         this.app.get('/metrics', async (_req: Request, res: Response) => {
             try {
-                const metrics = this.metrics.getMetrics();
+                const metrics = this.metrics.getMetricsApp();
                 res.json({
                     status: 'ok',
                     metrics,
@@ -134,7 +145,7 @@ export class RPCServer {
                 })),
                 timestamp: new Date().toISOString()
             };
-            
+
             console.log('📊 Mempool status:', status.pendingCount, 'pending');
             res.json(status);
         });
@@ -143,17 +154,17 @@ export class RPCServer {
         this.app.get('/userOp/:hash', async (req: Request, res: Response) => {
             const userOpHash = req.params.hash;
             const requestId = (req as any).requestId;
-            
+
             try {
                 console.log(`[${requestId}] 🔍 Fetching UserOperation: ${userOpHash}`);
                 const userOpData = await this.db.getUserOperationByHash(userOpHash);
-                
+
                 if (!userOpData) {
                     console.log(`[${requestId}] ❌ UserOperation not found: ${userOpHash}`);
                     res.status(404).json({ error: 'UserOperation not found' });
                     return;
                 }
-                
+
                 console.log(`[${requestId}] ✅ Found UserOperation: ${userOpHash}`);
                 res.json(userOpData);
             } catch (error: any) {
@@ -166,7 +177,7 @@ export class RPCServer {
         this.app.post('/', async (req: Request, res: Response) => {
             const requestBody = req.body;
             const requestId = (req as any).requestId;
-            
+
             try {
                 // Handle batch requests (array) or single requests (object)
                 if (Array.isArray(requestBody)) {
@@ -174,7 +185,7 @@ export class RPCServer {
                         count: requestBody.length,
                         methods: requestBody.map((r: any) => r?.method || 'unknown')
                     });
-                    
+
                     // If batch request is empty
                     if (requestBody.length === 0) {
                         const errorResponse: RPCResponse = {
@@ -189,7 +200,7 @@ export class RPCServer {
                         res.json(errorResponse);
                         return;
                     }
-                    
+
                     // Process each request in the batch
                     const responses = await Promise.all(
                         requestBody.map(async (rpcRequest: RPCRequest, index: number) => {
@@ -205,12 +216,12 @@ export class RPCServer {
                                         id: null
                                     };
                                 }
-                                
+
                                 console.log(`[${requestId}]   Processing batch item ${index}:`, {
                                     method: rpcRequest.method,
                                     id: rpcRequest.id
                                 });
-                                
+
                                 return await this.handleSingleRPCRequest(rpcRequest);
                             } catch (error: any) {
                                 console.error(`[${requestId}] ❌ Error processing batch item ${index}:`, error);
@@ -226,16 +237,16 @@ export class RPCServer {
                             }
                         })
                     );
-                    
+
                     const successCount = responses.filter(r => !r.error).length;
                     console.log(`[${requestId}] 📤 Batch RPC Response:`, {
                         count: responses.length,
                         successCount: successCount,
                         failureCount: responses.length - successCount
                     });
-                    
+
                     res.json(responses);
-                    
+
                 } else {
                     // Single request handling
                     if (!requestBody || typeof requestBody !== 'object') {
@@ -251,29 +262,29 @@ export class RPCServer {
                         res.status(400).json(errorResponse);
                         return;
                     }
-                    
+
                     const rpcRequest: RPCRequest = requestBody;
-                    
+
                     console.log(`[${requestId}] 📥 Single RPC Request received:`, {
                         method: rpcRequest.method,
                         id: rpcRequest.id,
                         paramsCount: rpcRequest.params?.length || 0
                     });
-                    
+
                     const response = await this.handleSingleRPCRequest(rpcRequest);
-                    
+
                     console.log(`[${requestId}] 📤 Single RPC Response:`, {
                         method: rpcRequest.method,
                         id: response.id,
                         success: !response.error,
                         error: response.error?.message
                     });
-                    
+
                     res.json(response);
                 }
             } catch (error: any) {
                 console.error(`[${requestId}] ❌ RPC Server Error:`, error);
-                
+
                 const response: RPCResponse = {
                     jsonrpc: '2.0',
                     error: {
@@ -283,7 +294,7 @@ export class RPCServer {
                     },
                     id: null
                 };
-                
+
                 res.status(500).json(response);
             }
         });
@@ -315,7 +326,7 @@ export class RPCServer {
     private async handleSingleRPCRequest(request: RPCRequest): Promise<RPCResponse> {
         const { method, params = [], id } = request;
         const requestId = (request as any).requestId || 'unknown';
-        
+
         // Validate request
         if (!method) {
             console.error(`[${requestId}] ❌ RPC request missing method:`, request);
@@ -341,50 +352,84 @@ export class RPCServer {
         }
 
         const startTime = Date.now();
-        this.metrics.recordRpcRequest(method, 'received');
+        this.metrics.recordRpcRequest(method, 200);
 
         try {
             let result: any;
-            
+
             switch (method) {
                 case 'eth_sendUserOperation':
                     result = await this.sendUserOperationMethod.execute(params);
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'eth_estimateUserOperationGas':
                     result = await this.sendUserOperationMethod.estimateGas(params);
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'eth_getUserOperationReceipt':
                     result = await this.handleGetUserOperationReceipt(params);
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'eth_getUserOperationByHash':
                     result = await this.handleGetUserOperationByHash(params);
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'eth_supportedEntryPoints':
                     result = [this.entryPointAddress];
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'eth_chainId':
-                    result = '0x3919'; // 14601 in hex (Sonic Testnet)
-                    this.metrics.recordRpcRequest(method, 'success');
+                    result = '0x3909'; // 14601 in hex (Sonic Testnet)
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'net_version':
                     result = '14601'; // Sonic Testnet chain ID as string
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'web3_clientVersion':
                     result = 'Sonic-4337-Bundler/1.0.0';
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
+                    break;
+
+                case 'debug_bundler_dumpMempool':
+                    result = await handleDebugBundlerDumpMempool(this, params);
+                    this.metrics.recordRpcRequest(method, 200);
+                    break;
+
+                case 'debug_bundler_sendBundleNow':
+                    result = await handleDebugBundlerSendBundleNow(this, params);
+                    this.metrics.recordRpcRequest(method, 200);
+                    break;
+
+                case 'debug_bundler_getStats':
+                    result = await handleDebugBundlerGetStats(this, params);
+                    this.metrics.recordRpcRequest(method, 200);
+                    break;
+
+                case 'debug_bundler_setBundlingMode':
+                    if (this.bundleExecutor) {
+                        this.bundleExecutor.setBundlingMode(params[0] || 'manual');
+                        result = { success: true, mode: params[0] };
+                    } else {
+                        throw new Error('Bundle executor not available');
+                    }
+                    this.metrics.recordRpcRequest(method, 200);
+                    break;
+
+                case 'debug_bundler_getBundlingMode':
+                    if (this.bundleExecutor) {
+                        result = this.bundleExecutor.getBundlingMode();
+                    } else {
+                        result = 'manual';
+                    }
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 case 'eth_getTransactionCount':
@@ -392,18 +437,18 @@ export class RPCServer {
                 case 'eth_getCode':
                     // These are forwarded to the underlying RPC for account checks
                     result = await this.forwardToChainRPC(method, params);
-                    this.metrics.recordRpcRequest(method, 'success');
+                    this.metrics.recordRpcRequest(method, 200);
                     break;
 
                 default:
                     console.warn(`[${requestId}] ⚠️ Method not implemented: ${method}`);
-                    this.metrics.recordRpcRequest(method, 'error');
+                    this.metrics.recordRpcRequest(method, 500);
                     return {
                         jsonrpc: '2.0',
                         error: {
                             code: -32601,
                             message: `Method not found: ${method}`,
-                            data: `Available methods: eth_sendUserOperation, eth_estimateUserOperationGas, eth_getUserOperationReceipt, eth_getUserOperationByHash, eth_supportedEntryPoints, eth_chainId, net_version, web3_clientVersion, eth_getTransactionCount, eth_getBalance, eth_getCode`
+                            data: `Available methods: eth_sendUserOperation, eth_estimateUserOperationGas, eth_getUserOperationReceipt, eth_getUserOperationByHash, eth_supportedEntryPoints, eth_chainId, net_version, web3_clientVersion, eth_getTransactionCount, eth_getBalance, eth_getCode, debug_bundler_dumpMempool, debug_bundler_sendBundleNow, debug_bundler_getStats, debug_bundler_setBundlingMode, debug_bundler_getBundlingMode`
                         },
                         id: id !== null && id !== undefined ? id : 1
                     };
@@ -422,9 +467,9 @@ export class RPCServer {
 
         } catch (error: any) {
             console.error(`[${requestId}] ❌ RPC method ${method} error:`, error);
-            this.metrics.recordRpcRequest(method, 'error');
+            this.metrics.recordRpcRequest(method, 500);
             this.metrics.recordError(`rpc_${method}`, 'RPCServer', error.message);
-            
+
             return {
                 jsonrpc: '2.0',
                 error: {
@@ -450,7 +495,7 @@ export class RPCServer {
 
         try {
             const userOpData = await this.db.getUserOperationByHash(userOpHash);
-            
+
             if (!userOpData) {
                 console.log('UserOperation not found:', userOpHash);
                 return null;
@@ -486,7 +531,7 @@ export class RPCServer {
 
             console.log('✅ Returning receipt for:', userOpHash);
             return receipt;
-            
+
         } catch (error: any) {
             console.error('Error getting receipt:', error);
             throw {
@@ -510,7 +555,7 @@ export class RPCServer {
 
         try {
             const userOpData = await this.db.getUserOperationByHash(userOpHash);
-            
+
             if (!userOpData) {
                 console.log('UserOperation not found:', userOpHash);
                 return null;
@@ -540,7 +585,7 @@ export class RPCServer {
 
             console.log('✅ Returning UserOperation data for:', userOpHash);
             return formatted;
-            
+
         } catch (error: any) {
             console.error('Error getting UserOperation:', error);
             throw {
@@ -555,7 +600,7 @@ export class RPCServer {
         // This method forwards certain calls to the underlying blockchain RPC
         // For now, return placeholder values
         console.log(`🔗 Forwarding ${method} to chain RPC`);
-        
+
         switch (method) {
             case 'eth_getTransactionCount':
                 return '0x0'; // Default nonce
@@ -597,6 +642,11 @@ export class RPCServer {
             console.log('  • eth_getTransactionCount (forwarded)');
             console.log('  • eth_getBalance (forwarded)');
             console.log('  • eth_getCode (forwarded)');
+            console.log('  • debug_bundler_dumpMempool');
+            console.log('  • debug_bundler_sendBundleNow');
+            console.log('  • debug_bundler_getStats');
+            console.log('  • debug_bundler_setBundlingMode');
+            console.log('  • debug_bundler_getBundlingMode');
             console.log('='.repeat(70));
             console.log('✅ Server is ready to accept UserOperations!');
             console.log('   Supports both single and batch JSON-RPC 2.0 requests');
@@ -632,5 +682,34 @@ export class RPCServer {
             timestamp: new Date().toISOString(),
             uptime: process.uptime()
         };
+    }
+
+    getMempoolManager(): MempoolManager | null {
+        return this.mempoolManager;
+    }
+
+    getBundleExecutor(): BundleExecutor | null {
+        return this.bundleExecutor;
+    }
+
+    getDatabaseManager(): DatabaseManager | null {
+        return this.dbManager;
+    }
+
+    getSupportedMethods(): string[] {
+        return [
+            'eth_chainId',
+            'eth_sendUserOperation',
+            'eth_estimateUserOperationGas',
+            'eth_getUserOperationReceipt',
+            'eth_getUserOperationByHash',
+            'eth_supportedEntryPoints',
+            // Debug methods
+            'debug_bundler_dumpMempool',
+            'debug_bundler_sendBundleNow',
+            'debug_bundler_getStats',
+            'debug_bundler_setBundlingMode',
+            'debug_bundler_getBundlingMode'
+        ];
     }
 }

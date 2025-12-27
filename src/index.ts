@@ -8,13 +8,13 @@ import { BundleExecutor } from './executor/BundleExecutor';
 import { RPCServer } from './rpc/RPCServer';
 
 // Configuration from environment variables
-const RPC_URL = process.env.SONIC_RPC_URL || 'https://rpc.testnet.soniclabs.com';
-const ENTRY_POINT_ADDRESS = process.env.ENTRY_POINT_ADDRESS || '0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538';
-const PRIVATE_KEY = process.env.BUNDLER_PRIVATE_KEY || '';
-const BENEFICIARY = process.env.BENEFICIARY || (PRIVATE_KEY ? new ethers.Wallet(PRIVATE_KEY).address : '0x0000000000000000000000000000000000000000');
-const PORT = parseInt(process.env.PORT || '4337');
-const BUNDLE_INTERVAL_MS = parseInt(process.env.BUNDLE_INTERVAL_MS || '15000');
-const DATABASE_PATH = process.env.DATABASE_PATH || './bundler.db';
+const RPC_URL = process.env.SONIC_RPC_URL;
+const ENTRY_POINT_ADDRESS = process.env.ENTRY_POINT_ADDRESS;
+const PRIVATE_KEY = process.env.BUNDLER_PRIVATE_KEY;
+const BENEFICIARY = process.env.BENEFICIARY || '0xc9e615D92fa009E2c81aF6aA1d311aE7f1646756';
+const PORT = parseInt(process.env.PORT);
+const BUNDLE_INTERVAL_MS = parseInt(process.env.BUNDLE_INTERVAL_MS);
+const DATABASE_PATH = process.env.DATABASE_PATH;
 
 // Validate configuration
 if (!PRIVATE_KEY) {

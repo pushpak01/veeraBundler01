@@ -2,35 +2,35 @@ import express, { Express, Request, Response } from 'express';
 import client from 'prom-client';
 
 export class MetricsCollector {
-    // Core metrics
-    private userOpsReceived: client.Counter;
-    private userOpsValidated: client.Counter;
-    private bundlesSubmitted: client.Counter;
-    private gasUsed: client.Gauge;
-    private gasCost: client.Gauge;
-    private mempoolSize: client.Gauge;
-    private bundleExecutionTime: client.Histogram;
-    private rpcRequests: client.Counter;
-    private rpcRequestDuration: client.Histogram;
-    private errors: client.Counter;
-    private databaseOperations: client.Counter;
-    
+    // Core metrics - using definite assignment assertion (!)
+    private userOpsReceived!: client.Counter;
+    private userOpsValidated!: client.Counter;
+    private bundlesSubmitted!: client.Counter;
+    private gasUsed!: client.Gauge;
+    private gasCost!: client.Gauge;
+    private mempoolSize!: client.Gauge;
+    private bundleExecutionTime!: client.Histogram;
+    private rpcRequests!: client.Counter;
+    private rpcRequestDuration!: client.Histogram;
+    private errors!: client.Counter;
+    private databaseOperations!: client.Counter;
+
     // Advanced metrics
-    private userOpLatency: client.Histogram;
-    private gasPrices: client.Gauge;
-    private chainBlockHeight: client.Gauge;
-    private bundlerBalance: client.Gauge;
-    
+    private userOpLatency!: client.Histogram;
+    private gasPrices!: client.Gauge;
+    private chainBlockHeight!: client.Gauge;
+    private bundlerBalance!: client.Gauge;
+
     // Custom metrics registry
     private registry: client.Registry;
 
     constructor() {
         // Create a custom registry
         this.registry = new client.Registry();
-        
+
         // Enable default metrics (CPU, memory, etc.)
         client.collectDefaultMetrics({ register: this.registry });
-        
+
         this.initializeMetrics();
     }
 
@@ -147,17 +147,17 @@ export class MetricsCollector {
     }
 
     // ========== UserOperation Metrics ==========
-    
+
     public recordUserOpReceived(userOp: any): void {
         const senderPrefix = userOp.sender?.slice(0, 8) || 'unknown';
         const hasPaymaster = userOp.paymasterAndData && userOp.paymasterAndData !== '0x' ? 'true' : 'false';
-        
+
         this.userOpsReceived.inc({
             status: 'received',
             sender_prefix: senderPrefix,
             has_paymaster: hasPaymaster
         });
-        
+
         console.log(`📥 UserOperation received from ${senderPrefix}... (paymaster: ${hasPaymaster})`);
     }
 
@@ -165,98 +165,98 @@ export class MetricsCollector {
         this.userOpsValidated.inc({
             validation_result: result
         });
-        
+
         if (result === 'failed' && errorType) {
             this.recordError(errorType, 'validation');
         }
-        
+
         console.log(`🔍 UserOperation validation: ${result}${errorType ? ` (${errorType})` : ''}`);
     }
 
     public startUserOpTimer(operation: string): () => void {
         const startTime = process.hrtime();
-        
+
         return () => {
             const duration = process.hrtime(startTime);
             const seconds = duration[0] + duration[1] / 1e9;
             this.userOpLatency.observe({ operation }, seconds);
-            
+
             console.log(`⏱️ ${operation} completed in ${seconds.toFixed(3)}s`);
         };
     }
 
     // ========== Bundle Metrics ==========
-    
+
     public recordBundleSubmitted(bundleSize: number, status: 'success' | 'failed', error?: string): void {
         this.bundlesSubmitted.inc({
             status: status,
             size: bundleSize.toString()
         });
-        
+
         if (status === 'failed' && error) {
             this.recordError(error, 'bundle_execution');
         }
-        
+
         console.log(`📦 Bundle submitted (size: ${bundleSize}, status: ${status})`);
     }
 
     public startBundleTimer(): () => void {
         const startTime = process.hrtime();
-        
+
         return () => {
             const duration = process.hrtime(startTime);
             const seconds = duration[0] + duration[1] / 1e9;
             this.bundleExecutionTime.observe(seconds);
-            
+
             console.log(`⏱️ Bundle execution completed in ${seconds.toFixed(3)}s`);
         };
     }
 
     // ========== Gas Metrics ==========
-    
+
     public recordGasUsage(gasUsed: bigint, gasCost: bigint, effectiveGasPrice?: bigint): void {
         this.gasUsed.set(Number(gasUsed));
         this.gasCost.set(Number(gasCost));
-        
+
         console.log(`⛽ Gas used: ${gasUsed.toString()}, Cost: ${this.formatWei(gasCost)} SONIC`);
     }
 
     public updateGasPrices(maxFeePerGas: bigint, maxPriorityFeePerGas: bigint, baseFee?: bigint): void {
         this.gasPrices.set({ type: 'max_fee_per_gas' }, Number(maxFeePerGas));
         this.gasPrices.set({ type: 'max_priority_fee_per_gas' }, Number(maxPriorityFeePerGas));
-        
+
         if (baseFee) {
             this.gasPrices.set({ type: 'base_fee' }, Number(baseFee));
         }
-        
+
         console.log(`💰 Gas prices - Max: ${this.formatGwei(maxFeePerGas)} gwei, Priority: ${this.formatGwei(maxPriorityFeePerGas)} gwei`);
     }
 
     // ========== Mempool Metrics ==========
-    
+
     public updateMempoolSize(size: number): void {
         this.mempoolSize.set(size);
-        
+
         if (size > 0 && size % 10 === 0) {
             console.log(`📊 Mempool size: ${size} UserOperations`);
         }
     }
 
     // ========== RPC Metrics ==========
-    
+
     public recordRpcRequest(method: string, statusCode: number = 200, startTime?: [number, number]): () => void {
         this.rpcRequests.inc({
             method: method,
             status_code: statusCode.toString()
         });
-        
+
         const timerStart = startTime || process.hrtime();
-        
+
         return () => {
             const duration = process.hrtime(timerStart);
             const seconds = duration[0] + duration[1] / 1e9;
             this.rpcRequestDuration.observe({ method: method }, seconds);
-            
+
             if (seconds > 1) {
                 console.log(`⚠️ Slow RPC ${method}: ${seconds.toFixed(3)}s`);
             }
@@ -264,15 +264,15 @@ export class MetricsCollector {
     }
 
     // ========== Error Metrics ==========
-    
+
     public recordError(type: string, component: string = 'unknown', details?: any): void {
         this.errors.inc({
             type: type,
             component: component
         });
-        
+
         console.error(`❌ Error [${component}.${type}]:`, details || 'No details');
-        
+
         // Alert on critical errors
         if (this.isCriticalError(type)) {
             this.triggerAlert(type, component, details);
@@ -280,13 +280,13 @@ export class MetricsCollector {
     }
 
     // ========== Database Metrics ==========
-    
+
     public recordDatabaseOperation(operation: string, table: string): void {
         this.databaseOperations.inc({
             operation: operation,
             table: table
         });
-        
+
         // Log only heavy operations
         if (['insert', 'update', 'delete'].includes(operation)) {
             console.log(`💾 Database ${operation} on ${table}`);
@@ -294,10 +294,10 @@ export class MetricsCollector {
     }
 
     // ========== Blockchain Metrics ==========
-    
+
     public updateBlockHeight(blockNumber: number): void {
         this.chainBlockHeight.set(blockNumber);
-        
+
         if (blockNumber % 100 === 0) {
             console.log(`⛓️ Current block: ${blockNumber}`);
         }
@@ -305,7 +305,7 @@ export class MetricsCollector {
 
     public updateBundlerBalance(balanceWei: bigint): void {
         this.bundlerBalance.set(Number(balanceWei));
-        
+
         const balanceEth = Number(balanceWei) / 1e18;
         if (balanceEth < 0.1) {
             console.warn(`⚠️ Low bundler balance: ${balanceEth.toFixed(4)} SONIC`);
@@ -313,7 +313,7 @@ export class MetricsCollector {
     }
 
     // ========== Utility Methods ==========
-    
+
     private formatWei(wei: bigint): string {
         const eth = Number(wei) / 1e18;
         return eth.toFixed(6);
@@ -336,16 +336,16 @@ export class MetricsCollector {
     private triggerAlert(type: string, component: string, details?: any): void {
         console.error(`🚨 CRITICAL ALERT: ${type} in ${component}`);
         console.error('Details:', details);
-        
+
         // In production, you would send to Slack/Email/PagerDuty here
         // For now, just log to console
     }
 
     // ========== Public API ==========
-    
+
     public getMetricsApp(): Express {
         const app = express();
-        
+
         // Metrics endpoint
         app.get('/metrics', async (_req: Request, res: Response) => {
             try {
@@ -371,7 +371,7 @@ export class MetricsCollector {
                         errors_total: this.getMetricValue(metrics, 'bundler_errors_total')
                     }
                 };
-                
+
                 res.json(health);
             } catch (error: any) {
                 res.status(500).json({
@@ -385,17 +385,17 @@ export class MetricsCollector {
         app.get('/stats', async (_req: Request, res: Response) => {
             try {
                 const metrics = await this.registry.getMetricsAsJSON();
-                
+
                 const stats = {
                     userops: {
                         total_received: this.getMetricValue(metrics, 'bundler_userops_received_total'),
                         total_validated: this.getMetricValue(metrics, 'bundler_userops_validated_total'),
-                        avg_processing_time: this.getMetricValue(metrics, 'bundler_userop_processing_latency_seconds_sum') / 
+                        avg_processing_time: this.getMetricValue(metrics, 'bundler_userop_processing_latency_seconds_sum') /
                                             (this.getMetricValue(metrics, 'bundler_userop_processing_latency_seconds_count') || 1)
                     },
                     bundles: {
                         total_submitted: this.getMetricValue(metrics, 'bundler_bundles_submitted_total'),
-                        avg_execution_time: this.getMetricValue(metrics, 'bundler_bundle_execution_time_seconds_sum') / 
+                        avg_execution_time: this.getMetricValue(metrics, 'bundler_bundle_execution_time_seconds_sum') /
                                           (this.getMetricValue(metrics, 'bundler_bundle_execution_time_seconds_count') || 1)
                     },
                     gas: {
@@ -405,7 +405,7 @@ export class MetricsCollector {
                     },
                     performance: {
                         rpc_requests: this.getMetricValue(metrics, 'bundler_rpc_requests_total'),
-                        avg_rpc_duration: this.getMetricValue(metrics, 'bundler_rpc_request_duration_seconds_sum') / 
+                        avg_rpc_duration: this.getMetricValue(metrics, 'bundler_rpc_request_duration_seconds_sum') /
                                          (this.getMetricValue(metrics, 'bundler_rpc_request_duration_seconds_count') || 1)
                     },
                     system: {
@@ -414,7 +414,7 @@ export class MetricsCollector {
                         mempool_size: this.getMetricValue(metrics, 'bundler_mempool_size')
                     }
                 };
-                
+
                 res.json(stats);
             } catch (error: any) {
                 res.status(500).json({ error: error.message });
@@ -452,7 +452,7 @@ export class MetricsCollector {
             if (metric.name === name) {
                 if (metric.values && metric.values.length > 0) {
                     if (labelValue) {
-                        const value = metric.values.find((v: any) => 
+                        const value = metric.values.find((v: any) =>
                             v.labels && v.labels.type === labelValue
                         );
                         return value ? value.value : 0;
@@ -466,7 +466,7 @@ export class MetricsCollector {
     }
 
     // ========== Status Reporting ==========
-    
+
     public getStatus(): any {
         return {
             metrics_enabled: true,

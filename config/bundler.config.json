@@ -1,6 +1,6 @@
 {
   "rpc": {
-    "port": 3000,
+    "port": 4337,
     "host": "0.0.0.0",
     "cors": true,
     "rateLimit": {
@@ -22,7 +22,9 @@
     "maxGasPerBundle": 10000000,
     "maxOpsPerBundle": 10,
     "minOpsForBundle": 1,
-    "maxPendingBundles": 5
+    "maxPendingBundles": 5,
+    "rpcUrl": "https://rpc.testnet.soniclabs.com",
+    "chainId": 14601
   },
   "gas": {
     "estimationMultiplier": 1.2,
@@ -40,5 +42,23 @@
     "validatePaymaster": true,
     "validateNonce": true,
     "maxVerificationGas": 3000000
+  },
+  "networks": {
+    "sonic": {
+      "rpcUrl": "https://rpc.testnet.soniclabs.com",
+      "chainId": 14601,
+      "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538"
+    }
+  },
+  "blockchain": {
+    "rpcUrl": "https://rpc.testnet.soniclabs.com",
+    "chainId": 14601,
+    "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538"
+  },
+  "executor": {
+    "autoBundle": false,
+    "bundleInterval": 30000,
+    "minOpsPerBundle": 1,
+    "maxOpsPerBundle": 10
   }
 }
