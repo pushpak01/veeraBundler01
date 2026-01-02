@@ -13,6 +13,8 @@ import { handleDebugBundlerDumpMempool } from './methods/debug/debug_bundler_dum
 import { handleDebugBundlerSendBundleNow } from './methods/debug/debug_bundler_sendBundleNow';
 import { handleDebugBundlerGetStats } from './methods/debug/debug_bundler_getStats';
 import { BundleExecutor } from '../executor/BundleExecutor';
+import { ChainManager } from '../config/chains'; // 🔥 ADD THIS
+import { sonicGas } from '../gas/SonicGasCalculator'; // 🔥 ADD THIS
 
 export class RPCServer {
     private app: Express;
@@ -26,6 +28,7 @@ export class RPCServer {
     private bundleExecutor: BundleExecutor | null = null;
     private mempoolManager: MempoolManager;
     private dbManager: DatabaseManager;
+    private chainManager: ChainManager;
 
     constructor(
         port: number,
@@ -45,6 +48,7 @@ export class RPCServer {
         this.entryPointAddress = entryPointAddress;
         this.metrics = new MetricsCollector();
         this.bundleExecutor = bundleExecutor || null;
+        this.chainManager = ChainManager.getInstance(); // 🔥 INITIALIZE
 
         // Initialize RPC methods
         this.sendUserOperationMethod = new SendUserOperationMethod(
@@ -110,11 +114,68 @@ export class RPCServer {
                 mempoolSize: this.mempool.getPendingCount(),
                 timestamp: new Date().toISOString(),
                 metrics: this.metrics.getMetricsApp(),
-                supportsBatch: true
+                supportsBatch: true,
+                sonicGasConfigured: true // 🔥 ADD THIS
             };
 
-            console.log('🏥 Health check:', { status: 'healthy', mempool: status.mempoolSize });
+            console.log('🏥 Health check:', { 
+                status: 'healthy', 
+                mempool: status.mempoolSize,
+                sonicGas: status.sonicGasConfigured
+            });
             res.json(status);
+        });
+
+        // 🔥 NEW: Sonic gas price endpoint
+        this.app.get('/gas-price', async (_req: Request, res: Response) => {
+            try {
+                const chainManager = ChainManager.getInstance();
+                const minGas = chainManager.getMinGasPrice(14601);
+                const sonicConfig = sonicGas.getConfig();
+                
+                const response = {
+                    chainId: 14601,
+                    network: 'Sonic Testnet',
+                    gasPrice: {
+                        minBaseFee: sonicConfig.minBaseFee,
+                        minBaseFeeWithBuffer: sonicConfig.minBaseFeeWithBuffer,
+                        priorityFee: sonicConfig.priorityFee,
+                        minTotal: minGas.maxFeePerGas,
+                        description: minGas.description,
+                        formatted: sonicGas.formatGasForLogging(BigInt(minGas.maxFeePerGas))
+                    },
+                    requirements: {
+                        type: 'EIP-1559',
+                        buffer: '10%',
+                        minBaseFeeGwei: 50,
+                        minBaseFeeWithBufferGwei: 55,
+                        priorityFeeWei: 1,
+                        rpcMethod: 'eth_feeHistory',
+                        note: 'Transactions with lower gas prices will be rejected'
+                    },
+                    timestamp: new Date().toISOString()
+                };
+
+                console.log('🔥 Gas price endpoint called:', response.gasPrice.formatted);
+                res.json(response);
+            } catch (error: any) {
+                console.error('Gas price endpoint error:', error);
+                res.status(500).json({ error: error.message });
+            }
+        });
+
+        // 🔥 NEW: Sonic gas configuration endpoint
+        this.app.get('/sonic-config', (_req: Request, res: Response) => {
+            try {
+                const config = sonicGas.getConfig();
+                res.json({
+                    status: 'ok',
+                    config,
+                    timestamp: new Date().toISOString()
+                });
+            } catch (error: any) {
+                res.status(500).json({ error: error.message });
+            }
         });
 
         // Metrics endpoint
@@ -141,12 +202,24 @@ export class RPCServer {
                     sender: op.sender,
                     nonce: op.nonce,
                     maxFeePerGas: op.maxFeePerGas,
+                    maxFeePerGasGwei: (BigInt(op.maxFeePerGas || '0') / 1000000000n).toString() + ' gwei',
                     callDataLength: op.callData?.length || 0
                 })),
-                timestamp: new Date().toISOString()
+                timestamp: new Date().toISOString(),
+                sonicGasValidated: allOps.every(op => {
+                    try {
+                        const validation = sonicGas.validateSonicGasPrice(
+                            BigInt(op.maxFeePerGas),
+                            BigInt(op.maxPriorityFeePerGas)
+                        );
+                        return validation.isValid;
+                    } catch {
+                        return false;
+                    }
+                })
             };
 
-            console.log('📊 Mempool status:', status.pendingCount, 'pending');
+            console.log('📊 Mempool status:', status.pendingCount, 'pending', 'SonicValid:', status.sonicGasValidated);
             res.json(status);
         });
 
@@ -388,6 +461,19 @@ export class RPCServer {
                     this.metrics.recordRpcRequest(method, 200);
                     break;
 
+                case 'eth_gasPrice':
+                    // 🔥 NEW: Return Sonic-compliant gas price
+                    try {
+                        const minGas = this.chainManager.getMinGasPrice(14601);
+                        result = minGas.maxFeePerGas;
+                        console.log(`[${requestId}] 🔥 Returning Sonic gas price: ${sonicGas.formatGasForLogging(BigInt(result))}`);
+                    } catch (error) {
+                        console.warn(`[${requestId}] ⚠️ Using fallback Sonic gas price`);
+                        result = '0xcd3b1c2001'; // 55 gwei + 1 wei
+                    }
+                    this.metrics.recordRpcRequest(method, 200);
+                    break;
+
                 case 'net_version':
                     result = '14601'; // Sonic Testnet chain ID as string
                     this.metrics.recordRpcRequest(method, 200);
@@ -448,7 +534,7 @@ export class RPCServer {
                         error: {
                             code: -32601,
                             message: `Method not found: ${method}`,
-                            data: `Available methods: eth_sendUserOperation, eth_estimateUserOperationGas, eth_getUserOperationReceipt, eth_getUserOperationByHash, eth_supportedEntryPoints, eth_chainId, net_version, web3_clientVersion, eth_getTransactionCount, eth_getBalance, eth_getCode, debug_bundler_dumpMempool, debug_bundler_sendBundleNow, debug_bundler_getStats, debug_bundler_setBundlingMode, debug_bundler_getBundlingMode`
+                            data: `Available methods: eth_sendUserOperation, eth_estimateUserOperationGas, eth_getUserOperationReceipt, eth_getUserOperationByHash, eth_supportedEntryPoints, eth_chainId, eth_gasPrice, net_version, web3_clientVersion, eth_getTransactionCount, eth_getBalance, eth_getCode, debug_bundler_dumpMempool, debug_bundler_sendBundleNow, debug_bundler_getStats, debug_bundler_setBundlingMode, debug_bundler_getBundlingMode`
                         },
                         id: id !== null && id !== undefined ? id : 1
                     };
@@ -580,7 +666,19 @@ export class RPCServer {
                 txHash: userOpData.tx_hash,
                 gasUsed: userOpData.gas_used,
                 gasCost: userOpData.gas_cost,
-                errorMessage: userOpData.error_message
+                errorMessage: userOpData.error_message,
+                // 🔥 NEW: Add Sonic gas validation info
+                sonicGasValid: (() => {
+                    try {
+                        const validation = sonicGas.validateSonicGasPrice(
+                            BigInt(userOpData.max_fee_per_gas || '0'),
+                            BigInt(userOpData.max_priority_fee_per_gas || '0')
+                        );
+                        return validation.isValid;
+                    } catch {
+                        return false;
+                    }
+                })()
             };
 
             console.log('✅ Returning UserOperation data for:', userOpHash);
@@ -623,20 +721,30 @@ export class RPCServer {
             console.log('='.repeat(70));
             console.log(`📡 RPC Endpoint: http://localhost:${this.port}/`);
             console.log(`🏥 Health Check: http://localhost:${this.port}/health`);
+            console.log(`🔥 Gas Price: http://localhost:${this.port}/gas-price`);
             console.log(`📊 Metrics: http://localhost:${this.port}/metrics`);
             console.log(`📦 Mempool: http://localhost:${this.port}/mempool`);
             console.log(`🔗 EntryPoint: ${this.entryPointAddress}`);
             console.log(`⛓️  Chain ID: 14601 (Sonic Testnet)`);
             console.log(`🌐 Network: https://rpc.testnet.soniclabs.com`);
             console.log(`✅ Batch Requests: SUPPORTED`);
-            console.log('='.repeat(70));
-            console.log('📋 Available RPC Methods:');
+            
+            // 🔥 NEW: Show Sonic gas requirements
+            console.log('\n🔥 SONIC GAS REQUIREMENTS:');
+            const minGas = this.chainManager.getMinGasPrice(14601);
+            console.log(`   Minimum gas price: ${sonicGas.formatGasForLogging(BigInt(minGas.maxFeePerGas))}`);
+            console.log(`   Priority fee: ${minGas.maxPriorityFeePerGas} wei`);
+            console.log(`   Base fee minimum: 50 Gwei + 10% buffer = 55 Gwei`);
+            console.log(`   Type: EIP-1559 (Type 2)`);
+            
+            console.log('\n📋 Available RPC Methods:');
             console.log('  • eth_sendUserOperation');
             console.log('  • eth_estimateUserOperationGas');
             console.log('  • eth_getUserOperationReceipt');
             console.log('  • eth_getUserOperationByHash');
             console.log('  • eth_supportedEntryPoints');
             console.log('  • eth_chainId');
+            console.log('  • eth_gasPrice (Sonic-compliant)'); // 🔥 UPDATED
             console.log('  • net_version');
             console.log('  • web3_clientVersion');
             console.log('  • eth_getTransactionCount (forwarded)');
@@ -649,7 +757,7 @@ export class RPCServer {
             console.log('  • debug_bundler_getBundlingMode');
             console.log('='.repeat(70));
             console.log('✅ Server is ready to accept UserOperations!');
-            console.log('   Supports both single and batch JSON-RPC 2.0 requests');
+            console.log('   ⚠️ UserOperations must use ≥ 55 gwei base fee + 1 wei priority fee');
             console.log('='.repeat(70));
         });
 
@@ -679,6 +787,7 @@ export class RPCServer {
             mempoolSize: this.mempool.getPendingCount(),
             isRunning: true,
             supportsBatch: true,
+            sonicGasEnabled: true, // 🔥 ADD THIS
             timestamp: new Date().toISOString(),
             uptime: process.uptime()
         };
@@ -704,6 +813,7 @@ export class RPCServer {
             'eth_getUserOperationReceipt',
             'eth_getUserOperationByHash',
             'eth_supportedEntryPoints',
+            'eth_gasPrice', // 🔥 ADD THIS
             // Debug methods
             'debug_bundler_dumpMempool',
             'debug_bundler_sendBundleNow',

@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { sonicGas } from '../gas/SonicGasCalculator';
 
 export class GasPriceOracle {
   private provider: ethers.JsonRpcProvider;
@@ -18,7 +19,7 @@ export class GasPriceOracle {
     maxPriorityFeePerGas: string;
   }> {
     // Check cache
-    if (this.gasPriceCache && 
+    if (this.gasPriceCache &&
         Date.now() - this.gasPriceCache.timestamp < this.cacheDuration) {
       return {
         maxFeePerGas: this.gasPriceCache.maxFeePerGas.toString(),
@@ -27,36 +28,23 @@ export class GasPriceOracle {
     }
 
     try {
-      const feeData = await this.provider.getFeeData();
+      // Use the centralized Sonic gas calculator
+      const gasPrice = await sonicGas.calculateGasPrice(this.provider);
       
-      // For Sonic Testnet, use reasonable defaults if fee data is not available
-      let maxFeePerGas = feeData.maxFeePerGas || 1000000000n; // 1 Gwei
-      let maxPriorityFeePerGas = feeData.maxPriorityFeePerGas || 1000000000n;
-
-      // Apply multipliers from config
-      const multiplier = parseFloat(process.env.MAX_FEE_PER_GAS_MULTIPLIER || '1.5');
-      maxFeePerGas = maxFeePerGas * BigInt(Math.floor(multiplier * 100)) / 100n;
-
       // Cache the result
       this.gasPriceCache = {
-        maxFeePerGas,
-        maxPriorityFeePerGas,
+        maxFeePerGas: BigInt(gasPrice.maxFeePerGas),
+        maxPriorityFeePerGas: BigInt(gasPrice.maxPriorityFeePerGas),
         timestamp: Date.now()
       };
 
-      return {
-        maxFeePerGas: maxFeePerGas.toString(),
-        maxPriorityFeePerGas: maxPriorityFeePerGas.toString()
-      };
+      return gasPrice;
 
     } catch (error) {
-      console.error('Failed to fetch gas price:', error);
-      
-      // Fallback to hardcoded values for Sonic Testnet
-      return {
-        maxFeePerGas: '1500000000', // 1.5 Gwei
-        maxPriorityFeePerGas: '1500000000'
-      };
+      console.error('Failed to fetch Sonic gas price:', error);
+
+      // Use Sonic fallback from centralized calculator
+      return sonicGas.getFallbackGasPrice();
     }
   }
 
@@ -67,24 +55,12 @@ export class GasPriceOracle {
     verificationGasLimit: string;
     callGasLimit: string;
   }> {
-    // Sonic Testnet specific gas estimation
-    const baseGas = 21000n;
-    
-    // Calculate based on call data length
-    const callDataLength = ethers.dataLength(userOp.callData) || 0;
-    const dataGas = BigInt(callDataLength) * 16n;
-    
-    // Basic estimation formula for Sonic
-    const preVerificationGas = (baseGas + dataGas) * 12n / 10n; // +20%
-    const verificationGasLimit = preVerificationGas * 2n;
-    
-    // Default call gas, can be overridden by user
-    const callGasLimit = BigInt(userOp.callGasLimit || '100000');
+    // Use the centralized Sonic gas calculator
+    return sonicGas.calculateUserOpGas(userOp);
+  }
 
-    return {
-      preVerificationGas: preVerificationGas.toString(),
-      verificationGasLimit: verificationGasLimit.toString(),
-      callGasLimit: callGasLimit.toString()
-    };
+  // Helper method to get Sonic config for debugging
+  getSonicConfig() {
+    return sonicGas.getConfig();
   }
 }

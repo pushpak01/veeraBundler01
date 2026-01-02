@@ -19,7 +19,7 @@
   },
   "bundling": {
     "interval": 15000,
-    "maxGasPerBundle": 10000000,
+    "maxGasPerBundle": 30000000,
     "maxOpsPerBundle": 10,
     "minOpsForBundle": 1,
     "maxPendingBundles": 5,
@@ -27,10 +27,17 @@
     "chainId": 14601
   },
   "gas": {
-    "estimationMultiplier": 1.2,
-    "maxFeePerGasMultiplier": 1.5,
-    "priorityFeePercentile": 50,
-    "updateInterval": 15000
+    "calculator": "sonic",
+    "estimationMultiplier": 1.3,
+    "maxFeePerGasMultiplier": 1.0,
+    "priorityFeePercentile": 1,
+    "updateInterval": 10000,
+    "sonicRequirements": {
+      "minBaseFee": "50000000000",
+      "baseFeeBuffer": 1.1,
+      "priorityFee": "1",
+      "type": 2
+    }
   },
   "monitoring": {
     "metrics": true,
@@ -41,13 +48,15 @@
     "requireSignature": true,
     "validatePaymaster": true,
     "validateNonce": true,
-    "maxVerificationGas": 3000000
+    "maxVerificationGas": 5000000,
+    "validateSonicGas": true
   },
   "networks": {
     "sonic": {
       "rpcUrl": "https://rpc.testnet.soniclabs.com",
       "chainId": 14601,
-      "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538"
+      "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538",
+      "gasCalculator": "SonicGasCalculator"
     }
   },
   "blockchain": {
@@ -56,9 +65,10 @@
     "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538"
   },
   "executor": {
-    "autoBundle": false,
-    "bundleInterval": 30000,
+    "autoBundle": true,
+    "bundleInterval": 15000,
     "minOpsPerBundle": 1,
-    "maxOpsPerBundle": 10
+    "maxOpsPerBundle": 10,
+    "useSonicGasCalculator": true
   }
 }

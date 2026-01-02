@@ -15,7 +15,7 @@
     },
     "bundler": {
       "minBalance": "0.1",
-      "maxBundleGas": 10000000,
+      "maxBundleGas": 30000000,
       "maxUserOpsPerBundle": 10,
       "bundleInterval": 15000
     }
