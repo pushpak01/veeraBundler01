@@ -55,14 +55,14 @@
     "sonic": {
       "rpcUrl": "https://rpc.testnet.soniclabs.com",
       "chainId": 14601,
-      "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538",
+      "entryPoint": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108",
       "gasCalculator": "SonicGasCalculator"
     }
   },
   "blockchain": {
     "rpcUrl": "https://rpc.testnet.soniclabs.com",
     "chainId": 14601,
-    "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538"
+    "entryPoint": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108"
   },
   "executor": {
     "autoBundle": true,

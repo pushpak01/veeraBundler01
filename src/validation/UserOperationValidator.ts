@@ -9,47 +9,47 @@ export class UserOperationValidator {
   private chainManager: ChainManager;
   private isSonicChain: boolean;
   private entryPointAddress: string;
+  private chainId: number;
 
   constructor(blockchainService: BlockchainService, entryPointAddress: string) {
     this.blockchainService = blockchainService;
     this.chainManager = ChainManager.getInstance();
     this.entryPointAddress = entryPointAddress.toLowerCase();
-
-    // Check if this is Sonic chain
-    this.isSonicChain = this.entryPointAddress === '0xd8d429fe93230ac840c1ee3dde76f15c6a265538';
+    this.chainId = 14601; // Sonic Testnet chain ID
+    this.isSonicChain = this.chainId === 14601;
 
     if (this.isSonicChain) {
       console.log('🔥 UserOperationValidator: Sonic chain detected');
+      console.log(`   Using custom Sonic EntryPoint: ${entryPointAddress}`);
+      console.log(`   EntryPoint Version: v0.8.0 compatible`);
+    } else {
+      console.log(`🔗 UserOperationValidator: Using EntryPoint at ${entryPointAddress}`);
     }
   }
 
-  /**
-   * ✅ CORRECT ERC-4337 VALIDATION
-   * Bundler validates FORMAT only, EntryPoint validates SIGNATURES
-   */
   async validate(userOp: UserOperation): Promise<{
     isValid: boolean;
     error?: string;
     userOpHash?: string;
     validationData?: any;
   }> {
-    console.log('\n🔍 Starting UserOperation validation...');
+    console.log('\n🔍 Starting UserOperation validation (ERC-4337 v0.8.0)...');
     console.log('   Sender:', userOp.sender);
     console.log('   Nonce:', userOp.nonce);
+    console.log('   Has initCode?', userOp.initCode && userOp.initCode !== '0x' ? '✅ YES' : '❌ NO');
     console.log('   Has paymaster?', userOp.paymasterAndData && userOp.paymasterAndData !== '0x' ? '✅ YES' : '❌ NO');
 
-    // 1. Basic format validation (bundler's job)
+    // 1. Basic format validation
     const formatValidation = this.validateFormat(userOp);
     if (!formatValidation.isValid) {
       return formatValidation;
     }
 
-    // 2. Get UserOperation hash (for logging only)
+    // 2. Get UserOperation hash
     let userOpHash: string;
     try {
-      // Get hash from EntryPoint (same as client)
       userOpHash = await this.blockchainService.getUserOpHash(userOp);
-      console.log('✅ Hash from EntryPoint:', userOpHash);
+      console.log('✅ UserOp Hash:', userOpHash);
     } catch (error: any) {
       return {
         isValid: false,
@@ -57,12 +57,7 @@ export class UserOperationValidator {
       };
     }
 
-    // ✅ 3. SKIP LOCAL SIGNATURE VALIDATION!
-    // Bundler DOES NOT validate signatures for smart accounts
-    // Only EntryPoint calls smartAccount.validateUserOp() for signature validation
-    console.log('🔐 Skipping local signature validation - EntryPoint will validate');
-
-    // 4. Validate Sonic gas if needed
+    // 3. Validate Sonic gas if needed
     if (this.isSonicChain) {
       const sonicGasValidation = this.validateSonicGas(userOp);
       if (!sonicGasValidation.isValid) {
@@ -76,8 +71,8 @@ export class UserOperationValidator {
       console.log('✅ Sonic gas validation passed');
     }
 
-    // 5. Call EntryPoint.simulateValidation (THIS VALIDATES SIGNATURES)
-    console.log('🏛️  Calling EntryPoint.simulateValidation (validates signatures)...');
+    // 4. Call EntryPoint for signature validation
+    console.log('🏛️  Calling EntryPoint for validation...');
     const simulation = await this.blockchainService.simulateValidation(userOp);
 
     if (!simulation.success) {
@@ -227,10 +222,8 @@ export class UserOperationValidator {
     console.log('⛽ Estimating gas for UserOperation...');
 
     try {
-      // Use centralized calculator
       const estimate = await this.blockchainService.estimateUserOperationGas(userOp);
 
-      // Add Sonic-specific adjustments
       if (this.isSonicChain) {
         console.log('🔥 Applying Sonic gas adjustments');
         const minGasPrice = this.chainManager.getMinGasPrice(14601);
@@ -246,13 +239,12 @@ export class UserOperationValidator {
     } catch (error: any) {
       console.error('Gas estimation failed, using defaults:', error.message);
 
-      // Default Sonic gas estimates
       if (this.isSonicChain) {
         return {
           preVerificationGas: '75743',
           verificationGasLimit: '227229',
           callGasLimit: '4000000',
-          minGasPrice: '55000000001' // 55 Gwei + 1 wei
+          minGasPrice: '55000000001'
         };
       }
 
@@ -340,9 +332,6 @@ export class UserOperationValidator {
     };
   }
 
-  /**
-   * ✅ Helper to debug UserOp
-   */
   async debugUserOp(userOp: UserOperation): Promise<{
     hash: string;
     formatValid: boolean;
@@ -360,6 +349,28 @@ export class UserOperationValidator {
       };
     } catch (error: any) {
       throw new Error(`Debug failed: ${error.message}`);
+    }
+  }
+
+  async checkEntryPointCompatibility(): Promise<{
+    address: string;
+    isSonic: boolean;
+    version: string;
+  }> {
+    try {
+      const info = await this.blockchainService.getEntryPointInfo();
+      
+      return {
+        address: this.entryPointAddress,
+        isSonic: this.isSonicChain,
+        version: this.isSonicChain ? 'sonic-custom' : 'v0.8.0'
+      };
+    } catch (error) {
+      return {
+        address: this.entryPointAddress,
+        isSonic: this.isSonicChain,
+        version: 'unknown'
+      };
     }
   }
 }

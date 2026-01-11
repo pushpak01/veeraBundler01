@@ -1,5 +1,5 @@
 import chainsConfig from '../../config/chains.json';
-import { SONIC_CONSTANTS, SonicGasHelpers } from './constants'; // 🔥 Import Sonic constants
+import { SONIC_CONSTANTS, SonicGasHelpers } from './constants';
 
 export interface ChainConfig {
   chainId: number;
@@ -21,7 +21,7 @@ export interface ChainConfig {
     maxUserOpsPerBundle: number;
     bundleInterval: number;
   };
-  // 🔥 NEW: Sonic-specific gas configuration
+  entryPoint?: string;
   sonicGas?: {
     minBaseFee: string;
     minBaseFeeWithBuffer: string;
@@ -30,7 +30,6 @@ export interface ChainConfig {
     type: number;
     calculator: string;
   };
-  // 🔥 NEW: Gas limits for this chain
   gasLimits?: {
     maxVerificationGas: number;
     maxCallGas: number;
@@ -64,8 +63,7 @@ export class ChainManager {
   private loadChains(): void {
     Object.entries(chainsConfig).forEach(([chainName, config]) => {
       const chainConfig = config as ChainConfig;
-      
-      // 🔥 ENHANCE SONIC CONFIG WITH GAS CONSTANTS
+
       if (chainConfig.chainId === 14601) {
         chainConfig.sonicGas = {
           minBaseFee: SONIC_CONSTANTS.GAS_REQUIREMENTS.MIN_BASE_FEE.toString(),
@@ -75,7 +73,7 @@ export class ChainManager {
           type: SONIC_CONSTANTS.GAS_REQUIREMENTS.TYPE,
           calculator: SONIC_CONSTANTS.CALCULATOR.CLASS_NAME
         };
-        
+
         chainConfig.gasLimits = {
           maxVerificationGas: SONIC_CONSTANTS.GAS_LIMITS.MAX_VERIFICATION_GAS,
           maxCallGas: SONIC_CONSTANTS.GAS_LIMITS.MAX_CALL_GAS,
@@ -88,14 +86,13 @@ export class ChainManager {
           },
           regularOpEstimate: SONIC_CONSTANTS.GAS_LIMITS.REGULAR_OP_ESTIMATE
         };
-        
-        // 🔥 Override maxBundleGas from constants if different
+
         if (SONIC_CONSTANTS.GAS_LIMITS.MAX_BUNDLE_GAS !== chainConfig.bundler.maxBundleGas) {
           console.log(`🔥 Updating Sonic maxBundleGas from ${chainConfig.bundler.maxBundleGas} to ${SONIC_CONSTANTS.GAS_LIMITS.MAX_BUNDLE_GAS}`);
           chainConfig.bundler.maxBundleGas = SONIC_CONSTANTS.GAS_LIMITS.MAX_BUNDLE_GAS;
         }
       }
-      
+
       this.chains.set(chainConfig.chainId, chainConfig);
     });
   }
@@ -110,17 +107,17 @@ export class ChainManager {
 
   public getSonicTestnet(): ChainConfig {
     const sonicConfig = this.getChain(14601);
-    
-    // 🔥 Validate Sonic configuration
+
     console.log('🔥 Sonic Chain Configuration:');
     console.log(`   Chain ID: ${sonicConfig.chainId}`);
+    console.log(`   Name: ${sonicConfig.name}`);
     console.log(`   RPC: ${sonicConfig.rpcUrl}`);
     console.log(`   Max Bundle Gas: ${sonicConfig.bundler.maxBundleGas}`);
     if (sonicConfig.sonicGas) {
       console.log(`   Min Base Fee: ${SonicGasHelpers.formatGas(BigInt(sonicConfig.sonicGas.minBaseFeeWithBuffer)).gwei} (with buffer)`);
       console.log(`   Priority Fee: ${sonicConfig.sonicGas.priorityFee} wei`);
     }
-    
+
     return sonicConfig;
   }
 
@@ -131,8 +128,7 @@ export class ChainManager {
   public isChainSupported(chainId: number): boolean {
     return this.chains.has(chainId);
   }
-  
-  // 🔥 NEW: Get Sonic gas configuration
+
   public getSonicGasConfig(chainId: number = 14601) {
     const chain = this.getChain(chainId);
     if (!chain.sonicGas) {
@@ -140,17 +136,15 @@ export class ChainManager {
     }
     return chain.sonicGas;
   }
-  
-  // 🔥 NEW: Validate gas prices for a specific chain
+
   public validateChainGasPrice(chainId: number, maxFeePerGas: bigint, maxPriorityFeePerGas: bigint): {
     isValid: boolean;
     errors: string[];
     chainName: string;
   } {
     const chain = this.getChain(chainId);
-    
+
     if (chainId === 14601) {
-      // Sonic-specific validation
       const validation = SonicGasHelpers.validateGasPrice(maxFeePerGas, maxPriorityFeePerGas);
       return {
         isValid: validation.isValid,
@@ -158,9 +152,8 @@ export class ChainManager {
         chainName: chain.name
       };
     } else {
-      // Default validation for other chains
       const errors: string[] = [];
-      if (maxFeePerGas < 1000000000n) { // 1 Gwei minimum for other chains
+      if (maxFeePerGas < 1000000000n) {
         errors.push(`maxFeePerGas ${maxFeePerGas} is too low (minimum 1 Gwei)`);
       }
       return {
@@ -170,8 +163,7 @@ export class ChainManager {
       };
     }
   }
-  
-  // 🔥 NEW: Get minimum gas price for a chain
+
   public getMinGasPrice(chainId: number = 14601): {
     maxFeePerGas: string;
     maxPriorityFeePerGas: string;
@@ -181,15 +173,25 @@ export class ChainManager {
       return SonicGasHelpers.getMinGasPrice();
     } else {
       return {
-        maxFeePerGas: '1000000000', // 1 Gwei for other chains
-        maxPriorityFeePerGas: '1000000000', // 1 Gwei priority
+        maxFeePerGas: '1000000000',
+        maxPriorityFeePerGas: '1000000000',
         description: 'Minimum: 1 Gwei base fee + 1 Gwei priority fee'
       };
     }
   }
-  
-  // 🔥 NEW: Check if chain requires Sonic gas validation
+
   public requiresSonicGasValidation(chainId: number): boolean {
+    return chainId === 14601;
+  }
+
+  public getEntryPointAddress(chainId: number): string {
+    if (chainId === 14601) {
+      return process.env.ENTRY_POINT_ADDRESS || '0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108';
+    }
+    return '0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789';
+  }
+
+  public isSonicChain(chainId: number): boolean {
     return chainId === 14601;
   }
 }

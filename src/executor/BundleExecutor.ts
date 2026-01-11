@@ -3,7 +3,12 @@ import { UserOperation } from '../types/index';
 import { BlockchainService } from '../blockchain/BlockchainService';
 import { DatabaseManager } from '../database/DatabaseManager';
 import { MempoolManager } from '../mempool/MempoolManager';
-import { sonicGas } from '../gas/SonicGasCalculator'; // 🔥 IMPORT CENTRALIZED CALCULATOR
+import { sonicGas } from '../gas/SonicGasCalculator';
+
+// EntryPoint ABI for encoding
+const EntryPointABI = [
+  "function handleOps(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, uint256 callGasLimit, uint256 verificationGasLimit, uint256 preVerificationGas, uint256 maxFeePerGas, uint256 maxPriorityFeePerGas, bytes paymasterAndData, bytes signature)[] ops, address beneficiary) external"
+];
 
 export class BundleExecutor {
     private blockchainService: BlockchainService;
@@ -61,7 +66,6 @@ export class BundleExecutor {
                 userOpHashes.push(hash);
             } catch (error) {
                 console.error('Failed to get hash for UserOperation:', error);
-                // Skip this UserOperation if hash cannot be computed
                 continue;
             }
         }
@@ -96,7 +100,6 @@ export class BundleExecutor {
         this.isExecuting = true;
 
         try {
-            // Create bundle
             const bundle = await this.createBundle();
             if (bundle.userOps.length === 0) {
                 return {
@@ -107,29 +110,25 @@ export class BundleExecutor {
 
             console.log(`Executing bundle with ${bundle.userOps.length} UserOperations`);
 
-            // 🔥 USE CENTRALIZED CALCULATOR: Detect initCode
+            // Detect initCode
             const userOpsWithInitCode = bundle.userOps.filter(op => {
-                const hasInitCode = op.initCode && op.initCode !== '0x';
-                return hasInitCode;
+                return op.initCode && op.initCode !== '0x';
             });
 
             if (userOpsWithInitCode.length > 0) {
                 console.log(`🔥 Bundle contains ${userOpsWithInitCode.length} UserOps with initCode (account deployment)`);
                 console.log('Increasing gas limits for factory deployment...');
 
-                // 🔥 USE CENTRALIZED CALCULATOR: Adjust gas for initCode
                 for (const userOp of userOpsWithInitCode) {
                     const sender = userOp.sender;
-                    const initCodeLength = (userOp.initCode.length - 2) / 2; // Bytes
+                    const initCodeLength = (userOp.initCode.length - 2) / 2;
                     console.log(`  Deploying account: ${sender}`);
                     console.log(`  InitCode length: ${initCodeLength} bytes`);
-
-                    // Use centralized calculator to adjust gas
                     sonicGas.adjustGasForInitCode(userOp);
                 }
             }
 
-            // 🔥 USE CENTRALIZED CALCULATOR: Proper gas estimation
+            // Gas estimation
             let estimatedGas: bigint = 0n;
             let estimationError: string | null = null;
 
@@ -144,19 +143,17 @@ export class BundleExecutor {
                 estimationError = estimateError.message;
                 console.warn(`⚠️ Gas estimation failed: ${estimateError.message}`);
 
-                // Try to decode error message
                 if (estimateError.info?.error?.data) {
                     console.log('Error data:', estimateError.info.error.data);
                     const decodedError = await this.decodeRevertReason(estimateError.info.error.data);
                     console.log(`📝 Decoded error: ${decodedError}`);
                 }
 
-                // 🔥 USE CENTRALIZED CALCULATOR: Fallback estimates
                 const hasInitCode = userOpsWithInitCode.length > 0;
                 estimatedGas = sonicGas.estimateBundleGas(bundle.userOps, hasInitCode);
             }
 
-            // 🔥 USE CENTRALIZED CALCULATOR: Validate Sonic gas prices
+            // Validate Sonic gas prices
             console.log('\n🔍 Validating Sonic gas prices...');
             let allGasValid = true;
             for (const userOp of bundle.userOps) {
@@ -164,7 +161,7 @@ export class BundleExecutor {
                     BigInt(userOp.maxFeePerGas),
                     BigInt(userOp.maxPriorityFeePerGas)
                 );
-                
+
                 if (!validation.isValid) {
                     console.error(`❌ Invalid Sonic gas for ${userOp.sender}:`);
                     validation.errors.forEach(error => console.error(`   - ${error}`));
@@ -178,7 +175,7 @@ export class BundleExecutor {
                 throw new Error('One or more UserOperations have invalid Sonic gas prices');
             }
 
-            // 🔧 Debug logging before execution
+            // Debug logging
             console.log('\n📋 Final UserOp Details:');
             bundle.userOps.forEach((op, i) => {
                 const hasInitCode = op.initCode && op.initCode !== '0x';
@@ -193,17 +190,15 @@ export class BundleExecutor {
                 }
             });
 
-            // Validate UserOperations before execution
+            // Validate UserOperations
             console.log('\n🔍 Validating UserOperations before execution...');
             const validationResults = await Promise.all(
                 bundle.userOps.map(async (op, index) => {
                     try {
-                        // Check if account exists (for initCode UserOps)
                         if (op.initCode && op.initCode !== '0x') {
                             const code = await this.blockchainService.getCode(op.sender);
                             if (code !== '0x') {
                                 console.warn(`⚠️ Account ${op.sender} already exists but initCode provided!`);
-                                // Remove initCode if account exists
                                 op.initCode = '0x';
                             }
                         }
@@ -220,10 +215,8 @@ export class BundleExecutor {
                 throw new Error('UserOperation validation failed before execution');
             }
 
-            // 🔥 USE CENTRALIZED CALCULATOR: Execute with proper gas limits
+            // Execute with proper gas limits
             console.log('\n🚀 Executing handleOps for UserOperation(s)...');
-
-            // Add buffer using centralized calculator
             const gasLimit = sonicGas.addGasBuffer(estimatedGas, 50);
             console.log(`⛽ Using gas limit: ${gasLimit} (${estimatedGas} estimated + 50% buffer)`);
 
@@ -245,7 +238,6 @@ export class BundleExecutor {
                 console.log(`✅ Bundle saved to database`);
             } catch (dbError: any) {
                 console.error('❌ Failed to save bundle to database:', dbError.message);
-                // Continue execution even if database save fails
             }
 
             // Mark UserOperations as submitted
@@ -260,12 +252,10 @@ export class BundleExecutor {
             const receipt = await this.blockchainService.waitForTransaction(result.txHash, 180000);
 
             if (receipt && receipt.status === 1) {
-                // Transaction succeeded
                 const gasUsed = receipt.gasUsed || 0n;
                 const effectiveGasPrice = receipt.gasPrice || (receipt as any).effectiveGasPrice || 0n;
                 const gasCost = gasUsed * effectiveGasPrice;
 
-                // Update bundle status
                 await this.db.updateBundleStatus(
                     bundle.bundleHash,
                     'confirmed',
@@ -274,7 +264,6 @@ export class BundleExecutor {
                     gasCost.toString()
                 );
 
-                // Mark UserOperations as confirmed
                 for (const userOpHash of bundle.userOpHashes) {
                     await this.mempool.markAsConfirmed(
                         userOpHash,
@@ -310,12 +299,10 @@ export class BundleExecutor {
                 };
 
             } else {
-                // Transaction failed or reverted
                 console.error(`❌ Transaction confirmed in block: ${receipt?.blockNumber || 'unknown'}`);
                 console.error(`   Status: Failed ❌`);
                 console.error(`   Gas used: ${receipt?.gasUsed || 'unknown'}`);
 
-                // Try to decode revert reason
                 let revertReason = 'Unknown';
                 if (receipt) {
                     revertReason = await this.decodeTransactionRevertReason(result.txHash, receipt);
@@ -351,10 +338,8 @@ export class BundleExecutor {
         } catch (error: any) {
             console.error('❌ Bundle execution failed:', error.message);
 
-            // Better error analysis
             let errorDetails = error.message;
 
-            // Check for specific error patterns
             if (error.message?.includes('AA24') || error.message?.includes('signature error')) {
                 errorDetails = 'Signature validation failed - check UserOp signature';
             } else if (error.message?.includes('initCode') || error.message?.includes('factory')) {
@@ -369,7 +354,6 @@ export class BundleExecutor {
                 errorDetails = 'Invalid Sonic gas price - use 55+ gwei base fee and 1 wei priority';
             }
 
-            // Log the full error for debugging
             console.error('Stack trace:', error.stack);
 
             if (error.info?.error?.data) {
@@ -393,7 +377,7 @@ export class BundleExecutor {
 
     private async decodeRevertReason(errorData: string): Promise<string> {
         try {
-            // EntryPoint v0.6 error signatures
+            // EntryPoint error signatures
             const errorSignatures = [
                 'FailedOp(uint256,string)',
                 'FailedOp(uint256,address,string)',
@@ -491,7 +475,6 @@ export class BundleExecutor {
 
         console.log(`📦 Creating bundle for entry point: ${targetEntryPoint}`);
 
-        // Get UserOperations from mempool
         const userOps = this.mempool.getPendingUserOperations(targetEntryPoint);
 
         if (userOps.length === 0) {
@@ -553,15 +536,9 @@ export class BundleExecutor {
         }
     }
 
-    private generateBundleHash(userOps: any[]): string {
-        // Generate a unique hash for this bundle
-        const data = userOps.map(op => op.userOpHash || op.hash || op.sender + op.nonce).join('');
-        return '0x' + require('crypto').createHash('sha256').update(data).digest('hex').slice(0, 64);
-    }
-
     private async createBundleTransaction(userOps: any[], entryPoint: string): Promise<any> {
-        // Get entry point ABI
-        const entryPointAbi = this.blockchainService.getEntryPointAbi();
+        // Use EntryPoint ABI
+        const entryPointAbi = EntryPointABI;
 
         // Prepare ops array for handleOps
         const ops = userOps.map(op => ({
@@ -579,13 +556,10 @@ export class BundleExecutor {
         }));
 
         // Encode the transaction data
-        const data = this.blockchainService.encodeFunctionCall(
-            'handleOps',
-            [ops, this.beneficiary],
-            entryPointAbi
-        );
+        const iface = new ethers.Interface(entryPointAbi);
+        const data = iface.encodeFunctionData('handleOps', [ops, this.beneficiary]);
 
-        // 🔥 USE CENTRALIZED CALCULATOR: Estimate gas
+        // Gas estimation
         const hasInitCode = userOps.some(op => op.initCode && op.initCode !== '0x');
         const estimatedGas = sonicGas.estimateBundleGas(userOps, hasInitCode);
         const gasLimit = sonicGas.addGasBuffer(estimatedGas, 50);
@@ -596,6 +570,11 @@ export class BundleExecutor {
             gasLimit: gasLimit,
             chainId: await this.blockchainService.getChainId()
         };
+    }
+
+    private generateBundleHash(userOps: any[]): string {
+        const data = userOps.map(op => op.userOpHash || op.hash || op.sender + op.nonce).join('');
+        return '0x' + require('crypto').createHash('sha256').update(data).digest('hex').slice(0, 64);
     }
 
     startAutoExecution(intervalMs: number = 30000): void {
@@ -623,7 +602,6 @@ export class BundleExecutor {
                         console.error(`❌ Auto-execution failed: ${result.error}`);
                         this.consecutiveFailures++;
 
-                        // Adjust interval based on failures
                         if (this.consecutiveFailures >= 3) {
                             console.log('⚠️ Multiple consecutive failures, increasing interval');
                             this.stopAutoExecution();

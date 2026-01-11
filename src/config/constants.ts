@@ -20,7 +20,7 @@ export const SONIC_CONSTANTS = {
     FAUCET_URL: 'https://testnet.sonicscan.org/faucet',
     
     // Entry Point
-    ENTRY_POINT: '0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538',
+    ENTRY_POINT: '0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108',
     
     // 🔥 SONIC GAS REQUIREMENTS (Non-negotiable)
     GAS_REQUIREMENTS: {

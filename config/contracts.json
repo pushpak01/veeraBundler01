@@ -1,10 +1,10 @@
 {
   "sonicTestnet": {
-    "entryPoint": "0xD8d429fe93230Ac840C1eE3ddE76F15C6A265538",
-    "accountFactory": "0x7d20Db09d5038D76b8fcA489a3feF11dACC86cB9",
-    "accountImplementation": "0x61557dB1b88e744B5c45f1AD97b7eBcf0Cb19552",
-    "paymaster": "0x4cB6240Ad258cA0cD443744C2232C98a5834CB3a",
+    "entryPoint": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108",
+    "accountFactory": "0xAF3A6bbA26Ca159Bbc8DbD5595FE9aA0Fe4B7685",
+    "accountImplementation": "0xA6D1B535Fcf89296e8EA5EC479f6B0079A078107",
+    "paymaster": "0x15715365998aF27Fc857d3dec3A387F7B4c67a43",
     "creatorRegistry": "0xcE15C8A3AE043F3137608eb09BC1F6832Cb4F352",
-    "userProfile": "0x69c12189d69A8cA15EE1169b06814FC64Aab39f8"
+    "userProfile": "0xFE064A9c6a263cB016b4DC72a5Dd7a3fd1d59C2B"
   }
 }
