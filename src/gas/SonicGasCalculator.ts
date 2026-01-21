@@ -11,18 +11,18 @@ export class SonicGasCalculator {
   private readonly SONIC_MIN_BASE_FEE = 50000000000n; // 50 Gwei minimum
   private readonly SONIC_BUFFER_PERCENT = 110n; // 10% buffer
   private readonly SONIC_PRIORITY_FEE = 1n; // 1 wei
-  
+
   // Gas limits for different operations
   private readonly DEPLOYMENT_GAS = {
-    CALL_GAS_EXTRA: 5000000n,       // 5M extra for callGasLimit
-    VERIFICATION_GAS_EXTRA: 3000000n, // 3M extra for verificationGasLimit
-    PRE_VERIFICATION_GAS_EXTRA: 2000000n, // 2M extra for preVerificationGas
-    TOTAL_ESTIMATE: 15000000n        // 15M total for deployment bundles
+    CALL_GAS_EXTRA: 300000n,       // 0.3M (was 5M)
+    VERIFICATION_GAS_EXTRA: 200000n, // 0.2M (was 3M)
+    PRE_VERIFICATION_GAS_EXTRA: 50000n, // 0.05M (was 2M)
+    TOTAL_ESTIMATE: 550000n        // 0.55M (was 15M)
   };
-  
+
   private readonly REGULAR_OP_GAS = {
-    TOTAL_ESTIMATE: 8000000n,        // 8M for regular operations
-    MAX_BUNDLE_GAS: 30000000n        // 30M max per bundle
+    TOTAL_ESTIMATE: 330000n,        // 0.33M (was 8M)
+    MAX_BUNDLE_GAS: 3000000n        // 3M (was 30M)
   };
 
   // Multipliers
@@ -39,7 +39,7 @@ export class SonicGasCalculator {
   }> {
     try {
       console.log('🔥 Calculating Sonic gas price via eth_feeHistory...');
-      
+
       // 🔥 SONIC REQUIREMENT: Must use eth_feeHistory
       const feeHistory = await provider.send("eth_feeHistory", [
         "0x1",      // 1 block
@@ -49,12 +49,12 @@ export class SonicGasCalculator {
 
       // Get base fee from latest block
       const baseFeePerGas = BigInt(feeHistory.baseFeePerGas[feeHistory.baseFeePerGas.length - 1]);
-      
+
       console.log(`📊 Raw base fee: ${ethers.formatUnits(baseFeePerGas, 'gwei')} gwei`);
 
       // Apply Sonic's 10% buffer
       let bufferedBaseFee = baseFeePerGas * this.SONIC_BUFFER_PERCENT / 100n;
-      
+
       // Ensure minimum 55 Gwei (50 + 10%)
       const sonicMinWithBuffer = this.SONIC_MIN_BASE_FEE * this.SONIC_BUFFER_PERCENT / 100n;
       if (bufferedBaseFee < sonicMinWithBuffer) {
@@ -76,13 +76,13 @@ export class SonicGasCalculator {
 
     } catch (error) {
       console.error('❌ Failed to fetch Sonic gas price:', error);
-      
+
       // Fallback to Sonic minimums
       const fallbackBase = this.SONIC_MIN_BASE_FEE * this.SONIC_BUFFER_PERCENT / 100n;
       const fallbackMaxFee = fallbackBase + this.SONIC_PRIORITY_FEE;
-      
+
       console.log(`🔄 Using Sonic fallback: ${ethers.formatUnits(fallbackMaxFee, 'gwei')} gwei`);
-      
+
       return {
         maxFeePerGas: fallbackMaxFee.toString(),
         maxPriorityFeePerGas: this.SONIC_PRIORITY_FEE.toString()
@@ -99,7 +99,7 @@ export class SonicGasCalculator {
   } {
     const baseFee = this.SONIC_MIN_BASE_FEE * this.SONIC_BUFFER_PERCENT / 100n;
     const maxFeePerGas = baseFee + this.SONIC_PRIORITY_FEE;
-    
+
     return {
       maxFeePerGas: maxFeePerGas.toString(),
       maxPriorityFeePerGas: this.SONIC_PRIORITY_FEE.toString()
@@ -116,16 +116,16 @@ export class SonicGasCalculator {
   } {
     const baseGas = 21000n;
     const callDataLength = ethers.dataLength(userOp.callData) || 0;
-    
+
     // 🔥 SONIC: Higher gas per byte
     const dataGas = BigInt(callDataLength) * 68n; // 68 gas per non-zero byte
-    
+
     // Apply Sonic multipliers
     const preVerificationGas = (baseGas + dataGas) * this.ESTIMATION_MULTIPLIER / 100n;
     const verificationGasLimit = preVerificationGas * 3n;
-    
+
     // Higher default for Sonic
-    const callGasLimit = BigInt(userOp.callGasLimit || '3000000');
+    const callGasLimit = BigInt(userOp.callGasLimit || '300000');
 
     console.log(`🔥 Sonic UserOp Gas Calculation:`);
     console.log(`   Call Data Length: ${callDataLength} bytes`);
@@ -149,7 +149,7 @@ export class SonicGasCalculator {
     }
 
     console.log(`🔥 Adjusting gas for initCode (account deployment)`);
-    
+
     const currentCallGas = BigInt(userOp.callGasLimit);
     const currentVerificationGas = BigInt(userOp.verificationGasLimit);
     const currentPreVerificationGas = BigInt(userOp.preVerificationGas);
@@ -184,10 +184,10 @@ export class SonicGasCalculator {
    */
   addGasBuffer(estimatedGas: bigint, percent: number = 50): bigint {
     const buffer = estimatedGas * BigInt(100 + percent) / 100n;
-    
+
     // Cap at Sonic's max bundle gas
-    return buffer > this.REGULAR_OP_GAS.MAX_BUNDLE_GAS 
-      ? this.REGULAR_OP_GAS.MAX_BUNDLE_GAS 
+    return buffer > this.REGULAR_OP_GAS.MAX_BUNDLE_GAS
+      ? this.REGULAR_OP_GAS.MAX_BUNDLE_GAS
       : buffer;
   }
 

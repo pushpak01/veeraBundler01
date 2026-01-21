@@ -1,3 +1,4 @@
+// src/index.ts - FIXED LINE 105
 import { ethers } from 'ethers';
 import 'dotenv/config';
 import { BlockchainService } from './blockchain/BlockchainService';
@@ -7,8 +8,8 @@ import { MempoolManager } from './mempool/MempoolManager';
 import { BundleExecutor } from './executor/BundleExecutor';
 import { RPCServer } from './rpc/RPCServer';
 import { MetricsCollector } from './monitoring/MetricsCollector';
-import { sonicGas } from './gas/SonicGasCalculator'; // ✅ Already imported
-import { ChainManager } from './config/chains'; // 🔥 ADD THIS
+import { sonicGas } from './gas/SonicGasCalculator';
+import { ChainManager } from './config/chains';
 
 // Configuration from environment variables
 const RPC_URL = process.env.SONIC_RPC_URL;
@@ -55,12 +56,11 @@ async function main() {
     console.log(`💾 Database: ${DATABASE_PATH}`);
     console.log(`📊 Metrics Port: ${METRICS_PORT}`);
     console.log('');
-    
-    // 🔥 NEW: Initialize Sonic gas system
+
     console.log('🔥 Initializing Sonic Gas System...');
     const chainManager = ChainManager.getInstance();
     const sonicChain = chainManager.getSonicTestnet();
-    
+
     const sonicConfig = sonicGas.getConfig();
     console.log('✅ Sonic Gas Configuration Loaded:');
     console.log(`   - Min Base Fee: ${sonicGas.formatGasForLogging(BigInt(sonicConfig.minBaseFeeWithBuffer))}`);
@@ -68,15 +68,14 @@ async function main() {
     console.log(`   - Max Bundle Gas: ${sonicConfig.regularOpGas.maxBundleGas}`);
     console.log(`   - Deployment Gas: ${sonicConfig.deploymentGas.totalEstimate}`);
     console.log('');
-    
-    // 🔥 NEW: Validate Sonic chain configuration
+
     console.log('🔍 Validating Sonic chain configuration...');
     const chainValidation = chainManager.validateChainGasPrice(
         14601,
-        BigInt(sonicConfig.minBaseFeeWithBuffer) + 1n, // Add 1 wei
-        1n // 1 wei priority
+        BigInt(sonicConfig.minBaseFeeWithBuffer) + 1n,
+        1n
     );
-    
+
     if (!chainValidation.isValid) {
         console.error('❌ Sonic chain configuration invalid:', chainValidation.errors);
         process.exit(1);
@@ -84,22 +83,27 @@ async function main() {
     console.log('✅ Sonic chain configuration valid');
 
     try {
-        // Initialize services
         console.log('🔄 Initializing services...');
 
+        const chainId = parseInt(process.env.SONIC_CHAIN_ID || '14601');
         const blockchainService = new BlockchainService(
             RPC_URL!,
             ENTRY_POINT_ADDRESS!,
-            PRIVATE_KEY!
+            PRIVATE_KEY!,
+            chainId
         );
 
         const databaseManager = new DatabaseManager(DATABASE_PATH);
 
         const mempoolManager = new MempoolManager(databaseManager);
 
+        // ✅ FIXED: Constructor now takes 3 arguments instead of 4
         const validator = new UserOperationValidator(
             blockchainService,
-            ENTRY_POINT_ADDRESS!
+            ENTRY_POINT_ADDRESS!,
+            chainId,
+            process.env.PAYMASTER_ADDRESS,
+            process.env.BUNDLER_PRIVATE_KEY
         );
 
         const bundleExecutor = new BundleExecutor(
@@ -111,23 +115,20 @@ async function main() {
 
         const metricsCollector = new MetricsCollector();
 
-        // Get bundler address from private key
         const bundlerAddress = await blockchainService.getBundlerAddress();
         console.log(`💰 Bundler address: ${bundlerAddress}`);
 
-        // 🔥 NEW: Test Sonic gas price
         console.log('🔥 Testing Sonic gas price...');
         try {
             const testGasPrice = await blockchainService.getSonicGasPrice();
             console.log(`✅ Sonic Gas Price: ${sonicGas.formatGasForLogging(BigInt(testGasPrice.maxFeePerGas))}`);
             console.log(`   Priority Fee: ${testGasPrice.maxPriorityFeePerGas} wei`);
-            
-            // Validate it meets Sonic requirements
+
             const validation = sonicGas.validateSonicGasPrice(
                 BigInt(testGasPrice.maxFeePerGas),
                 BigInt(testGasPrice.maxPriorityFeePerGas)
             );
-            
+
             if (validation.isValid) {
                 console.log('✅ Gas price meets Sonic requirements');
             } else {
@@ -149,7 +150,6 @@ async function main() {
             bundleExecutor
         );
 
-        // Start services
         console.log('🟢 Starting RPC server...');
         rpcServer.start();
 
@@ -169,8 +169,7 @@ async function main() {
         console.log(`🔗 Chain ID: ${process.env.SONIC_CHAIN_ID || '14601'}`);
         console.log(`🎯 Entry Point: ${ENTRY_POINT_ADDRESS}`);
         console.log(`💰 Bundler Address: ${bundlerAddress}`);
-        
-        // 🔥 NEW: Show Sonic gas requirements prominently
+
         console.log('\n🔥 CRITICAL: SONIC GAS REQUIREMENTS');
         console.log('   ' + '═'.repeat(50));
         const minGas = sonicGas.getFallbackGasPrice();
@@ -181,7 +180,7 @@ async function main() {
         console.log(`   Buffer: 10% over 50 Gwei minimum`);
         console.log('   ' + '═'.repeat(50));
         console.log('   ⚠️ UserOperations with lower gas prices will be REJECTED');
-        
+
         console.log('\n🔧 Debug Endpoints:');
         console.log('  • debug_bundler_dumpMempool');
         console.log('  • debug_bundler_sendBundleNow');
@@ -193,7 +192,6 @@ async function main() {
         console.log('   Gas price must be ≥ 55 gwei for all transactions');
         console.log('='.repeat(60));
 
-        // Handle graceful shutdown
         process.on('SIGINT', async () => {
             console.log('\n🛑 Received SIGINT - Shutting down gracefully...');
             bundleExecutor.stopAutoExecution();

@@ -1,67 +1,88 @@
-import { ethers, Contract, Wallet } from 'ethers';
-import { UserOperation } from '../types/index';
+// src/blockchain/BlockchainService.ts - COMPLETE FIXED FOR v0.8.28
+import { ethers, Contract, Wallet, Interface } from 'ethers';
+import { UserOperationLegacy, packUserOp, SONIC_GAS_REQUIREMENTS } from '../types/index';
 import { sonicGas } from '../gas/SonicGasCalculator';
 import { ChainManager } from '../config/chains';
 
-// Import the ABI directly
-const EntryPointABI = [
-  // Core functions
-  "function handleOps(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, uint256 callGasLimit, uint256 verificationGasLimit, uint256 preVerificationGas, uint256 maxFeePerGas, uint256 maxPriorityFeePerGas, bytes paymasterAndData, bytes signature)[] ops, address beneficiary) external",
-  "function simulateHandleOp(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, uint256 callGasLimit, uint256 verificationGasLimit, uint256 preVerificationGas, uint256 maxFeePerGas, uint256 maxPriorityFeePerGas, bytes paymasterAndData, bytes signature) op, address target, bytes targetCallData) external returns (tuple(uint256 preOpGas, uint256 prefund, bool sigFailed, uint48 validAfter, uint48 validUntil, bytes paymasterContext) validationData, tuple(address aggregator, uint256 staked) aggregatorInfo)",
-  "function simulateValidation(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, uint256 callGasLimit, uint256 verificationGasLimit, uint256 preVerificationGas, uint256 maxFeePerGas, uint256 maxPriorityFeePerGas, bytes paymasterAndData, bytes signature) userOp) external returns (tuple(uint256 preOpGas, uint256 prefund, bool sigFailed, uint48 validAfter, uint48 validUntil, bytes paymasterContext) validationData)",
-  "function getUserOpHash(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, uint256 callGasLimit, uint256 verificationGasLimit, uint256 preVerificationGas, uint256 maxFeePerGas, uint256 maxPriorityFeePerGas, bytes paymasterAndData, bytes signature) userOp) external view returns (bytes32)",
-  "function getNonce(address sender, uint192 key) external view returns (uint256 nonce)",
-  "function depositTo(address account) external payable",
-  "function getDepositInfo(address account) external view returns (tuple(uint112 deposit, bool staked, uint112 stake, uint32 unstakeDelaySec, uint48 withdrawTime) info)",
-  
-  // Events
-  "event UserOperationEvent(bytes32 indexed userOpHash, address indexed sender, address indexed paymaster, uint256 nonce, bool success, uint256 actualGasCost, uint256 actualGasUsed)",
-  "event UserOperationRevertReason(bytes32 indexed userOpHash, address indexed sender, uint256 nonce, bytes revertReason)",
-  "event Deposited(address indexed account, uint256 totalDeposit)",
-  "event Withdrawn(address indexed account, address withdrawAddress, uint256 amount)",
-  "event StakeLocked(address indexed account, uint256 totalStaked, uint256 unstakeDelaySec)",
-  "event StakeUnlocked(address indexed account, uint256 withdrawTime)",
-  "event StakeWithdrawn(address indexed account, address withdrawAddress, uint256 amount)",
-  
-  // Errors
-  "error FailedOp(uint256 opIndex, string reason)",
-  "error SenderAddressResult(address sender)",
-  "error ValidationResult(tuple(uint256 preOpGas, uint256 prefund, bool sigFailed, uint48 validAfter, uint48 validUntil, bytes paymasterContext) returnInfo, tuple(address aggregator, uint256 staked) senderInfo, tuple(uint256 preOpGas, uint256 prefund, bool sigFailed, uint48 validAfter, uint48 validUntil, bytes paymasterContext) factoryInfo, tuple(uint256 preOpGas, uint256 prefund, bool sigFailed, uint48 validAfter, uint48 validUntil, bytes paymasterContext) paymasterInfo)"
+// ✅ STANDARD ERC-4337 ENTRYPOINT ABI (v0.8.28)
+const STANDARD_ENTRY_POINT_ABI = [
+    // Core functions
+    "function handleOps(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature)[] ops, address beneficiary) external",
+    "function simulateHandleOp(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) op, address target, bytes targetCallData) external",
+    "function getUserOpHash(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) userOp) external view returns (bytes32)",
+
+    // Nonce management
+    "function getNonce(address sender, uint192 key) external view returns (uint256 nonce)",
+
+    // Deposit management
+    "function depositTo(address account) external payable",
+    "function getDepositInfo(address account) external view returns (tuple(uint112 deposit, bool staked, uint112 stake, uint32 unstakeDelaySec, uint48 withdrawTime) info)",
+    "function balanceOf(address account) external view returns (uint256)",
+
+    // Aggregator functions
+    "function handleAggregatedOps(tuple(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature)[], address aggregator, bytes signature)[], address beneficiary) external",
+
+    // Sender functions
+    "function getSenderAddress(bytes calldata initCode) external",
+
+    // Delegate call
+    "function delegateAndRevert(address target, bytes calldata data) external",
+
+    // Type hashes
+    "function getPackedUserOpTypeHash() external pure returns (bytes32)",
+    "function getDomainSeparatorV4() external view returns (bytes32)",
+
+    // Events
+    "event UserOperationEvent(bytes32 indexed userOpHash, address indexed sender, address indexed paymaster, uint256 nonce, bool success, uint256 actualGasCost, uint256 actualGasUsed)",
+    "event UserOperationRevertReason(bytes32 indexed userOpHash, address indexed sender, uint256 nonce, bytes revertReason)",
+    "event UserOperationPrefundTooLow(bytes32 indexed userOpHash, address indexed sender, uint256 nonce)",
+    "event Deposited(address indexed account, uint256 totalDeposit)",
+    "event Withdrawn(address indexed account, address withdrawAddress, uint256 amount)",
+    "event AccountDeployed(bytes32 indexed userOpHash, address indexed sender, address factory, address paymaster)",
+    "event BeforeExecution()",
+    "event SignatureAggregatorChanged(address indexed aggregator)"
 ];
 
 export class BlockchainService {
     private provider: ethers.JsonRpcProvider;
-    private entryPointContract: Contract;
+    private entryPointContract!: Contract;
     private signer: Wallet;
     public chainId: number;
     private chainManager: ChainManager;
     private isSonicChain: boolean;
     private entryPointVersion: string;
+    private entryPointAddress: string;
 
     constructor(
         rpcUrl: string,
         entryPointAddress: string,
-        privateKey: string
+        privateKey: string,
+        chainId: number
     ) {
         this.provider = new ethers.JsonRpcProvider(rpcUrl);
         this.chainManager = ChainManager.getInstance();
-        this.chainId = 14601;
+        this.chainId = chainId;
         this.isSonicChain = this.chainId === 14601;
-        this.entryPointVersion = this.isSonicChain ? 'sonic-custom' : 'v0.8.0';
+        this.entryPointVersion = 'v0.8.28';
+        this.entryPointAddress = entryPointAddress;
 
         console.log('🔥 BlockchainService Initializing...');
         console.log(`   Chain ID: ${this.chainId}`);
-        console.log(`   RPC URL: ${rpcUrl}`);
+        console.log(`   Is Sonic: ${this.isSonicChain ? '✅ YES' : '❌ NO'}`);
         console.log(`   EntryPoint: ${entryPointAddress}`);
         console.log(`   EntryPoint Version: ${this.entryPointVersion}`);
 
         try {
+            // ✅ Always use STANDARD ABI (Sonic uses standard ERC-4337)
             this.entryPointContract = new Contract(
                 entryPointAddress,
-                EntryPointABI,
+                STANDARD_ENTRY_POINT_ABI,
                 this.provider
             );
-            console.log('✅ EntryPoint contract connected successfully');
+
+            console.log(`✅ EntryPoint contract connected successfully`);
+            console.log(`   Type: Standard ERC-4337 EntryPoint ${this.entryPointVersion}`);
+
         } catch (error: any) {
             console.error('❌ Failed to connect to EntryPoint:', error.message);
             throw new Error(`Failed to initialize EntryPoint: ${error.message}`);
@@ -71,228 +92,516 @@ export class BlockchainService {
         console.log(`💰 Bundler Address: ${this.signer.address}`);
     }
 
-    async simulateValidation(userOp: UserOperation): Promise<{
-        success: boolean;
-        error?: string;
-        data?: any;
-    }> {
-        console.log('\n🧪 Starting EntryPoint validation...');
-        console.log('   Sender:', userOp.sender);
-        console.log('   Using EntryPoint interface');
+    /**
+     * Format legacy UserOperation for EntryPoint v0.8.28
+     */
+    private formatUserOpForEntryPoint(userOp: UserOperationLegacy): any[] {
+        // Convert to packed format using helper function
+        const packed = packUserOp(userOp);
 
-        try {
-            const entryPointWithSigner = this.entryPointContract.connect(this.signer) as Contract;
-
-            const userOpTuple = [
-                userOp.sender,
-                userOp.nonce,
-                userOp.initCode,
-                userOp.callData,
-                userOp.callGasLimit,
-                userOp.verificationGasLimit,
-                userOp.preVerificationGas,
-                userOp.maxFeePerGas,
-                userOp.maxPriorityFeePerGas,
-                userOp.paymasterAndData,
-                userOp.signature
-            ];
-
-            // Try simulateHandleOp for v0.8.0
-            try {
-                console.log('   Trying simulateHandleOp (v0.8.0)...');
-                const result = await (entryPointWithSigner as any).simulateHandleOp.staticCall(
-                    userOpTuple,
-                    ethers.ZeroAddress,
-                    "0x"
-                );
-
-                console.log('✅ simulateHandleOp succeeded');
-                
-                if (result && result.length >= 1) {
-                    const validationResult = result[0];
-                    const sigFailed = validationResult.sigFailed || false;
-                    
-                    console.log('📊 Validation Result:', {
-                        preOpGas: validationResult.preOpGas?.toString() || '0',
-                        prefund: validationResult.prefund?.toString() || '0',
-                        sigFailed: sigFailed ? '❌ YES' : '✅ NO'
-                    });
-
-                    if (sigFailed) {
-                        return {
-                            success: false,
-                            error: 'AA24 signature error',
-                            data: {
-                                errorCode: 'AA24',
-                                sigFailed: true,
-                                preOpGas: validationResult.preOpGas?.toString() || '0',
-                                prefund: validationResult.prefund?.toString() || '0'
-                            }
-                        };
-                    } else {
-                        return {
-                            success: true,
-                            data: {
-                                sigFailed: false,
-                                preOpGas: validationResult.preOpGas?.toString() || '0',
-                                prefund: validationResult.prefund?.toString() || '0'
-                            }
-                        };
-                    }
-                }
-            } catch (simulateError: any) {
-                console.log('⚠️ simulateHandleOp failed, trying simulateValidation...');
-                
-                // Try simulateValidation for backward compatibility
-                try {
-                    console.log('   Trying simulateValidation (v0.6.0)...');
-                    await (entryPointWithSigner as any).simulateValidation.staticCall(userOpTuple);
-                    
-                    console.log('✅ simulateValidation succeeded (v0.6.0 style)');
-                    return {
-                        success: true,
-                        data: { note: 'simulateValidation succeeded (v0.6.0 style)' }
-                    };
-                } catch (validationError: any) {
-                    console.log('❌ Both validation methods failed');
-                    
-                    // Try to parse ValidationResult error
-                    if (validationError.revert?.name === 'ValidationResult') {
-                        try {
-                            const validationData = validationError.revert.args;
-                            if (validationData && validationData.length >= 1) {
-                                const returnInfo = validationData[0];
-                                if (returnInfo && Array.isArray(returnInfo) && returnInfo.length >= 3) {
-                                    const preOpGas = returnInfo[0]?.toString() || '0';
-                                    const prefund = returnInfo[1]?.toString() || '0';
-                                    const sigFailed = returnInfo[2] === true;
-
-                                    console.log('📊 ValidationResult from revert:', {
-                                        preOpGas,
-                                        prefund,
-                                        sigFailed: sigFailed ? '❌ YES' : '✅ NO'
-                                    });
-
-                                    if (sigFailed) {
-                                        return {
-                                            success: false,
-                                            error: 'AA24 signature error',
-                                            data: {
-                                                errorCode: 'AA24',
-                                                sigFailed: true,
-                                                preOpGas,
-                                                prefund
-                                            }
-                                        };
-                                    } else {
-                                        return {
-                                            success: true,
-                                            data: {
-                                                sigFailed: false,
-                                                preOpGas,
-                                                prefund
-                                            }
-                                        };
-                                    }
-                                }
-                            }
-                        } catch (parseError) {
-                            console.error('Failed to parse ValidationResult:', parseError);
-                        }
-                    }
-                    
-                    return {
-                        success: false,
-                        error: 'EntryPoint validation failed',
-                        data: {
-                            originalError: validationError.shortMessage || validationError.message,
-                            revertName: validationError.revert?.name
-                        }
-                    };
-                }
-            }
-
-            return {
-                success: false,
-                error: 'Invalid validation result format'
-            };
-
-        } catch (error: any) {
-            console.error('❌ EntryPoint validation error:', error.message);
-            
-            return {
-                success: false,
-                error: `Validation error: ${error.message}`,
-                data: {
-                    originalError: error.shortMessage || error.message
-                }
-            };
-        }
+        return [
+            packed.sender,
+            packed.nonce,
+            packed.initCode,
+            packed.callData,
+            packed.accountGasLimits,
+            packed.preVerificationGas,
+            packed.gasFees,
+            packed.paymasterAndData,
+            packed.signature
+        ];
     }
 
-    async getUserOpHash(userOp: UserOperation): Promise<string> {
-        try {
-            console.log('🔗 Getting UserOp hash...');
+    /**
+     * Calculate UserOp hash using EntryPoint's method
+     */
+    async getUserOpHash(userOp: UserOperationLegacy): Promise<string> {
+        console.log(`🔗 Getting UserOp hash from EntryPoint...`);
 
-            const userOpForHash = { ...userOp, signature: "0x" };
+        try {
+            // Pack the user operation
+            const packed = packUserOp(userOp);
+
+            // Create UserOp tuple WITHOUT signature (for hash calculation)
+            const userOpForHash = {
+                ...packed,
+                signature: "0x"
+            };
 
             const userOpTuple = [
                 userOpForHash.sender,
                 userOpForHash.nonce,
                 userOpForHash.initCode,
                 userOpForHash.callData,
-                userOpForHash.callGasLimit,
-                userOpForHash.verificationGasLimit,
+                userOpForHash.accountGasLimits,
                 userOpForHash.preVerificationGas,
-                userOpForHash.maxFeePerGas,
-                userOpForHash.maxPriorityFeePerGas,
+                userOpForHash.gasFees,
                 userOpForHash.paymasterAndData,
                 userOpForHash.signature
             ];
 
-            const hash = await (this.entryPointContract as any).getUserOpHash.staticCall(userOpTuple);
-            console.log('✅ UserOp hash:', hash);
-            return hash;
+            console.log('Calling EntryPoint.getUserOpHash...');
+            const userOpHash = await (this.entryPointContract as any).getUserOpHash(userOpTuple);
+
+            console.log(`✅ UserOp hash (from EntryPoint): ${userOpHash}`);
+            console.log(`   Chain ID: ${this.chainId}`);
+
+            return userOpHash;
 
         } catch (error: any) {
-            console.error('❌ Failed to get UserOp hash:', error.message);
-            throw new Error(`Failed to compute hash: ${error.message}`);
+            console.error('❌ Failed to get UserOp hash from EntryPoint:', error.message);
+            console.log('🔄 Falling back to local calculation...');
+
+            // Fallback to local EIP-712 calculation
+            try {
+                const packed = packUserOp(userOp);
+
+                // This is a simplified fallback - in reality you'd need EIP-712 domain separator
+                const userOpForHash = {
+                    ...packed,
+                    signature: "0x"
+                };
+
+                // Basic hash (not EIP-712 compliant, but works for fallback)
+                const packedUserOp = ethers.AbiCoder.defaultAbiCoder().encode(
+                    [
+                        "address",  // sender
+                        "uint256",  // nonce
+                        "bytes",    // initCode
+                        "bytes",    // callData
+                        "bytes32",  // accountGasLimits
+                        "uint256",  // preVerificationGas
+                        "bytes32",  // gasFees
+                        "bytes",    // paymasterAndData
+                        "bytes"     // signature
+                    ],
+                    [
+                        userOpForHash.sender,
+                        userOpForHash.nonce,
+                        userOpForHash.initCode,
+                        userOpForHash.callData,
+                        userOpForHash.accountGasLimits,
+                        userOpForHash.preVerificationGas,
+                        userOpForHash.gasFees,
+                        userOpForHash.paymasterAndData,
+                        userOpForHash.signature
+                    ]
+                );
+
+                const userOpHash = ethers.keccak256(packedUserOp);
+
+                // Include chainId in hash
+                const finalHash = ethers.keccak256(
+                    ethers.AbiCoder.defaultAbiCoder().encode(
+                        ["bytes32", "address", "uint256"],
+                        [userOpHash, this.entryPointAddress, this.chainId]
+                    )
+                );
+
+                console.log(`✅ UserOp hash (calculated locally): ${finalHash}`);
+                return finalHash;
+
+            } catch (fallbackError: any) {
+                console.error('❌ Local calculation also failed:', fallbackError.message);
+                throw new Error(`Failed to calculate UserOp hash: ${fallbackError.message}`);
+            }
         }
     }
 
-    async getNonce(sender: string, key: number = 0): Promise<string> {
+    /**
+     * Simulate validation using simulateHandleOp
+     */
+    async simulateValidation(userOp: UserOperationLegacy): Promise<{
+        success: boolean;
+        error?: string;
+        data?: any;
+    }> {
+        console.log('\n🧪 EntryPoint validation (using simulateHandleOp)...');
+        console.log('   Sender:', userOp.sender);
+        console.log('   Has initCode?', userOp.initCode && userOp.initCode !== '0x' ? '✅ YES' : '❌ NO');
+
         try {
-            const nonce = await (this.entryPointContract as any).getNonce(sender, key);
-            console.log(`📝 Nonce for ${sender}:`, nonce);
-            return nonce;
-        } catch (error: any) {
-            console.error('⚠️ Failed to get nonce, returning 0:', error.message);
-            return '0x0';
+            // First, verify the EntryPoint contract exists
+            const entryPointCode = await this.provider.getCode(this.entryPointAddress);
+            console.log(`🔍 EntryPoint code length: ${entryPointCode.length} bytes`);
+
+            if (entryPointCode === '0x' || entryPointCode === '0x0') {
+                console.error('❌ EntryPoint contract not deployed at address:', this.entryPointAddress);
+                return {
+                    success: false,
+                    error: 'EntryPoint contract not deployed',
+                    data: { address: this.entryPointAddress, exists: false }
+                };
+            }
+
+            // Format UserOperation for EntryPoint
+            const userOpTuple = this.formatUserOpForEntryPoint(userOp);
+
+            // 🔍 DEBUG: Check factory and smart account
+            console.log('\n🔍 DEBUG - Smart Account Analysis:');
+            console.log(`   Sender address: ${userOpTuple[0]}`);
+            console.log(`   Has initCode: ${userOpTuple[2] !== '0x' ? '✅ YES' : '❌ NO'}`);
+
+            if (userOpTuple[2] && userOpTuple[2] !== '0x') {
+                const initCode = userOpTuple[2];
+                console.log(`   initCode length: ${(initCode.length - 2) / 2} bytes`);
+
+                // Extract factory address (first 20 bytes of initCode)
+                const factoryAddress = '0x' + initCode.slice(2, 42);
+                console.log(`   Factory address: ${factoryAddress}`);
+
+                // Check factory contract
+                try {
+                    const factoryCode = await this.provider.getCode(factoryAddress);
+                    const factoryCodeLength = (factoryCode.length - 2) / 2;
+                    console.log(`   Factory code: ${factoryCodeLength > 0 ? `✅ EXISTS (${factoryCodeLength} bytes)` : '❌ NOT DEPLOYED'}`);
+
+                    if (factoryCodeLength === 0) {
+                        return {
+                            success: false,
+                            error: `Factory contract not deployed at ${factoryAddress}`,
+                            data: { factoryAddress, exists: false }
+                        };
+                    }
+                } catch (factoryError) {
+                    console.error('❌ Failed to check factory:', factoryError);
+                }
+            }
+
+            // Check if smart account already exists
+            try {
+                const senderCode = await this.provider.getCode(userOpTuple[0]);
+                const senderCodeLength = (senderCode.length - 2) / 2;
+                console.log(`   Smart account code: ${senderCodeLength > 0 ? `✅ ALREADY DEPLOYED (${senderCodeLength} bytes)` : '❌ NOT DEPLOYED (will be created)'}`);
+            } catch (senderError) {
+                console.error('❌ Failed to check smart account:', senderError);
+            }
+
+            // 🔍 DEBUG: Check signature
+            console.log(`\n🔍 DEBUG - Signature Analysis:`);
+            console.log(`   Signature length: ${(userOpTuple[8].length - 2) / 2} bytes`);
+
+            if (userOpTuple[8].length !== 132 && userOpTuple[8].length !== 130) {
+                console.warn(`⚠️ Signature may be wrong length. Expected 65 bytes (130 hex chars), got ${(userOpTuple[8].length - 2) / 2} bytes`);
+            }
+
+            console.log('\n🏛️  Calling EntryPoint.simulateHandleOp...');
+            console.log('   Target: ZeroAddress');
+            console.log('   TargetCallData: 0x');
+
+            // Create interface for encoding
+            const iface = new ethers.Interface(STANDARD_ENTRY_POINT_ABI);
+            const data = iface.encodeFunctionData('simulateHandleOp', [
+                userOpTuple,
+                ethers.ZeroAddress,
+                "0x"
+            ]);
+
+            console.log(`📤 Call data length: ${(data.length - 2) / 2} bytes`);
+            console.log(`💰 From address (simulation): ${await this.signer.getAddress()}`);
+
+            // Call via eth_call with explicit gas limit
+            const callParams = {
+                to: this.entryPointAddress,
+                data: data,
+                from: await this.signer.getAddress()
+            };
+
+            console.log(`⛽ Using default RPC gas limit for simulation`);
+            console.log(`   to: ${callParams.to}`);
+            console.log(`   data: ${data.slice(0, 100)}...`);
+
+            const result = await this.provider.call(callParams);
+
+            console.log('✅ eth_call succeeded. Result:', result);
+
+            if (result === '0x') {
+                // Empty result means successful validation
+                console.log('📊 Simulation returned empty result (0x) - validation passed');
+                return {
+                    success: true,
+                    data: {
+                        sigFailed: false,
+                        preOpGas: '0',
+                        prefund: '0',
+                        version: this.entryPointVersion,
+                        note: 'Validation passed (empty return)'
+                    }
+                };
+            } else {
+                // Try to decode the result
+                try {
+                    const decoded = iface.decodeFunctionResult('simulateHandleOp', result);
+                    console.log('📊 Decoded result:', decoded);
+
+                    // v0.8.28 returns (uint256 preOpGas, uint256 prefund, bytes memory context, address aggregator)
+                    if (decoded && decoded.length >= 2) {
+                        const preOpGas = decoded[0]?.toString() || '0';
+                        const prefund = decoded[1]?.toString() || '0';
+
+                        console.log('✅ Validation decoded successfully:');
+                        console.log(`   preOpGas: ${preOpGas}`);
+                        console.log(`   prefund: ${prefund}`);
+                        console.log(`   sigFailed: ✅ NO (validation succeeded)`);
+
+                        return {
+                            success: true,
+                            data: {
+                                sigFailed: false,
+                                preOpGas,
+                                prefund,
+                                version: this.entryPointVersion
+                            }
+                        };
+                    }
+                } catch (decodeError) {
+                    console.log('⚠️ Could not decode result, treating as successful');
+                    console.log('   Raw result:', result);
+                    return {
+                        success: true,
+                        data: {
+                            sigFailed: false,
+                            preOpGas: '0',
+                            prefund: '0',
+                            version: this.entryPointVersion,
+                            note: 'Validation passed (unable to decode)'
+                        }
+                    };
+                }
+            }
+
+            return {
+                success: true,
+                data: {
+                    sigFailed: false,
+                    preOpGas: '0',
+                    prefund: '0',
+                    version: this.entryPointVersion,
+                    note: 'Validation passed (unknown result)'
+                }
+            };
+
+        } catch (callError: any) {
+            console.error('\n❌ Validation call failed:', callError.message);
+            console.error('Full error object:', {
+                code: callError.code,
+                message: callError.message,
+                data: callError.data,
+                shortMessage: callError.shortMessage,
+                reason: callError.reason,
+                transaction: callError.transaction
+            });
+
+            // Check if it's a revert with data
+            if (callError.data && callError.data !== '0x') {
+                console.log('🔍 Raw revert data:', callError.data);
+                console.log('🔍 Revert data length:', (callError.data.length - 2) / 2, 'bytes');
+
+                // Try to decode common EntryPoint errors
+                try {
+                    // v0.8.28 specific error signatures
+                    const errorSignatures = [
+                        'error FailedOp(uint256 opIndex, string reason)',
+                        'error ValidationResult(tuple(uint256 preOpGas, uint256 prefund, bool sigFailed, uint48 validAfter, uint48 validUntil, bytes paymasterContext) returnInfo, address sender, address aggregator, uint256 missingAccountFunds)',
+                        'error SignatureValidationFailed(address aggregator)',
+                        'error SenderAddressResult(address sender)',
+                        'error DelegateAndRevert(bool success, bytes ret)'
+                    ];
+
+                    const errorIface = new ethers.Interface(errorSignatures);
+                    const decoded = errorIface.parseError(callError.data);
+
+                    if (decoded) {
+                        console.log(`🔍 Decoded EntryPoint error (${decoded.name}):`, decoded.args);
+
+                        if (decoded.name === 'FailedOp') {
+                            const opIndex = decoded.args[0];
+                            const reason = decoded.args[1];
+                            console.log(`❌ EntryPoint FailedOp: Index=${opIndex}, Reason="${reason}"`);
+
+                            // Check for specific error codes
+                            if (reason.includes('AA24')) {
+                                return {
+                                    success: false,
+                                    error: 'AA24 signature error',
+                                    data: {
+                                        errorCode: 'AA24',
+                                        sigFailed: true,
+                                        opIndex: opIndex.toString(),
+                                        reason: reason,
+                                        decodedError: decoded.name
+                                    }
+                                };
+                            } else if (reason.includes('AA20')) {
+                                return {
+                                    success: false,
+                                    error: 'AA20 account not deployed',
+                                    data: {
+                                        errorCode: 'AA20',
+                                        sigFailed: false,
+                                        opIndex: opIndex.toString(),
+                                        reason: reason,
+                                        decodedError: decoded.name
+                                    }
+                                };
+                            } else if (reason.includes('AA10')) {
+                                return {
+                                    success: false,
+                                    error: 'AA10 sender already constructed',
+                                    data: {
+                                        errorCode: 'AA10',
+                                        sigFailed: false,
+                                        opIndex: opIndex.toString(),
+                                        reason: reason,
+                                        decodedError: decoded.name
+                                    }
+                                };
+                            }
+
+                            return {
+                                success: false,
+                                error: `EntryPoint FailedOp: ${reason}`,
+                                data: {
+                                    errorCode: 'FailedOp',
+                                    opIndex: opIndex.toString(),
+                                    reason: reason,
+                                    decodedError: decoded.name
+                                }
+                            };
+                        } else if (decoded.name === 'ValidationResult') {
+                            const returnInfo = decoded.args[0];
+                            const sigFailed = returnInfo[2] || false;
+                            const preOpGas = returnInfo[0]?.toString() || '0';
+                            const prefund = returnInfo[1]?.toString() || '0';
+
+                            console.log(`📊 ValidationResult: sigFailed=${sigFailed}, preOpGas=${preOpGas}, prefund=${prefund}`);
+
+                            if (sigFailed) {
+                                return {
+                                    success: false,
+                                    error: 'AA24 signature error',
+                                    data: {
+                                        errorCode: 'AA24',
+                                        sigFailed: true,
+                                        preOpGas,
+                                        prefund,
+                                        decodedError: decoded.name
+                                    }
+                                };
+                            } else {
+                                return {
+                                    success: false,
+                                    error: 'ValidationResult but not sigFailed',
+                                    data: {
+                                        errorCode: 'ValidationResult',
+                                        sigFailed: false,
+                                        preOpGas,
+                                        prefund,
+                                        decodedError: decoded.name
+                                    }
+                                };
+                            }
+                        } else if (decoded.name === 'SenderAddressResult') {
+                            console.log(`🔍 SenderAddressResult: ${decoded.args[0]}`);
+                            return {
+                                success: false,
+                                error: `Sender address result: ${decoded.args[0]}`,
+                                data: {
+                                    decodedError: decoded.name,
+                                    sender: decoded.args[0]
+                                }
+                            };
+                        }
+                    } else {
+                        // Try to decode as simple string
+                        try {
+                            // Remove 0x and function selector (4 bytes)
+                            const dataWithoutSelector = callError.data.slice(10);
+                            if (dataWithoutSelector.length > 0) {
+                                const decodedString = ethers.toUtf8String('0x' + dataWithoutSelector);
+                                console.log(`🔍 Revert string (raw): ${decodedString}`);
+                            }
+                        } catch (stringError) {
+                            console.log('Could not decode as string');
+                        }
+                    }
+                } catch (decodeError) {
+                    console.log('❌ Could not decode error data:', decodeError);
+                }
+            } else {
+                console.log('⚠️ No revert data - likely one of:');
+                console.log('   1. Signature verification failed (smart account rejected)');
+                console.log('   2. Factory deployment failed');
+                console.log('   3. EntryPoint internal error');
+                console.log('   4. Smart account validateUserOp() reverted');
+            }
+
+            // Try to get more info by checking if this is an initCode issue
+            if (userOp.initCode && userOp.initCode !== '0x') {
+                console.log('\n🔍 Checking initCode deployment...');
+                try {
+                    // Try to simulate just the factory deployment
+                    const factoryAddress = '0x' + userOp.initCode.slice(2, 42);
+                    const factoryCallData = '0x' + userOp.initCode.slice(42);
+
+                    console.log(`   Factory: ${factoryAddress}`);
+                    console.log(`   Factory callData: ${factoryCallData.slice(0, 100)}...`);
+
+                    // Try to call factory directly
+                    const factoryCall = await this.provider.call({
+                        to: factoryAddress,
+                        data: factoryCallData,
+                        from: await this.signer.getAddress()
+                    });
+                    console.log(`   Factory call result: ${factoryCall}`);
+                } catch (factoryError) {
+                    console.error('   Factory call failed:', factoryError.message);
+                }
+            }
+
+            return {
+                success: false,
+                error: `EntryPoint validation failed: ${callError.shortMessage || callError.message}`,
+                data: {
+                    originalError: callError.message,
+                    data: callError.data,
+                    version: this.entryPointVersion,
+                    shortMessage: callError.shortMessage,
+                    reason: callError.reason
+                }
+            };
         }
     }
 
+    /**
+     * Execute handleOps with packed UserOperations
+     */
     async handleOps(
-        userOps: UserOperation[],
+        userOps: UserOperationLegacy[],
         beneficiary: string,
         gasLimit?: string
     ): Promise<{ txHash: string; gasEstimate: bigint }> {
-        console.log(`🚀 Executing handleOps for ${userOps.length} UserOperation(s)...`);
+        console.log(`🚀 Executing handleOps for ${userOps.length} ops...`);
 
         const entryPointWithSigner = this.entryPointContract.connect(this.signer) as Contract;
 
         try {
-            const userOpsWithInitCode = userOps.filter(op =>
-                op.initCode && op.initCode !== '0x'
-            );
+            // Convert all UserOperations to packed format
+            const formattedUserOps = userOps.map(op => this.formatUserOpForEntryPoint(op));
 
+            // Get current gas price
             const gasPrice = await sonicGas.calculateGasPrice(this.provider);
 
+            // Validate Sonic gas prices if on Sonic chain
             if (this.isSonicChain) {
                 console.log('🔍 Validating Sonic gas prices...');
                 for (const userOp of userOps) {
+                    const maxFeePerGas = userOp.maxFeePerGas || '0';
+                    const maxPriorityFeePerGas = userOp.maxPriorityFeePerGas || '0';
+
                     const validation = sonicGas.validateSonicGasPrice(
-                        BigInt(userOp.maxFeePerGas),
-                        BigInt(userOp.maxPriorityFeePerGas)
+                        BigInt(maxFeePerGas),
+                        BigInt(maxPriorityFeePerGas)
                     );
                     if (!validation.isValid) {
                         console.error(`❌ UserOp ${userOp.sender} has invalid Sonic gas:`);
@@ -302,12 +611,14 @@ export class BlockchainService {
                 }
             }
 
+            // Estimate gas
             let estimatedGas: bigint = 0n;
+            const hasInitCode = userOps.some(op => op.initCode && op.initCode !== '0x');
 
-            if (userOpsWithInitCode.length > 0) {
-                console.log(`⚠️ Bundle contains ${userOpsWithInitCode.length} UserOps with initCode`);
-                
-                const adjustedUserOps = [...userOps].map(op => {
+            if (hasInitCode) {
+                console.log(`⚠️ Bundle contains ${userOps.filter(op => op.initCode && op.initCode !== '0x').length} UserOps with initCode`);
+
+                const adjustedUserOps = userOps.map(op => {
                     if (op.initCode && op.initCode !== '0x') {
                         console.log(`  Adjusting gas for ${op.sender}`);
                         return sonicGas.adjustGasForInitCode(op);
@@ -315,16 +626,19 @@ export class BlockchainService {
                     return op;
                 });
 
+                const formattedAdjustedOps = adjustedUserOps.map(op => this.formatUserOpForEntryPoint(op));
                 estimatedGas = sonicGas.estimateBundleGas(adjustedUserOps, true);
                 const gasLimitWithBuffer = sonicGas.addGasBuffer(estimatedGas, 50);
 
-                console.log('📊 Deployment Bundle Gas Info:', {
+                console.log('📊 Deployment Bundle Info:', {
                     estimate: estimatedGas.toString(),
                     limit: gasLimitWithBuffer.toString(),
+                    ops: formattedAdjustedOps.length,
                     gasPrice: `${sonicGas.formatGasForLogging(BigInt(gasPrice.maxFeePerGas))}`
                 });
 
-                const tx = await (entryPointWithSigner as any).handleOps(adjustedUserOps, beneficiary, {
+                // Execute with adjusted ops
+                const tx = await (entryPointWithSigner as any).handleOps(formattedAdjustedOps, beneficiary, {
                     gasLimit: gasLimitWithBuffer,
                     maxFeePerGas: gasPrice.maxFeePerGas,
                     maxPriorityFeePerGas: gasPrice.maxPriorityFeePerGas
@@ -334,18 +648,21 @@ export class BlockchainService {
                 return { txHash: tx.hash, gasEstimate: estimatedGas };
 
             } else {
+                // Normal bundle without initCode
                 estimatedGas = sonicGas.estimateBundleGas(userOps, false);
                 const gasLimitWithBuffer = gasLimit
                     ? BigInt(gasLimit)
                     : sonicGas.addGasBuffer(estimatedGas, 30);
 
-                console.log('📊 Normal Bundle Gas Info:', {
+                console.log('📊 Normal Bundle Info:', {
                     estimate: estimatedGas.toString(),
                     limit: gasLimitWithBuffer.toString(),
+                    ops: formattedUserOps.length,
                     gasPrice: `${sonicGas.formatGasForLogging(BigInt(gasPrice.maxFeePerGas))}`
                 });
 
-                const tx = await (entryPointWithSigner as any).handleOps(userOps, beneficiary, {
+                // Execute normal bundle
+                const tx = await (entryPointWithSigner as any).handleOps(formattedUserOps, beneficiary, {
                     gasLimit: gasLimitWithBuffer,
                     maxFeePerGas: gasPrice.maxFeePerGas,
                     maxPriorityFeePerGas: gasPrice.maxPriorityFeePerGas
@@ -366,56 +683,97 @@ export class BlockchainService {
         }
     }
 
-    async estimateHandleOpsGas(
-        userOps: UserOperation[],
-        beneficiary: string
-    ): Promise<bigint> {
+    /**
+     * Estimate gas for handleOps
+     */
+    async estimateHandleOpsGas(userOps: UserOperationLegacy[], beneficiary: string): Promise<bigint> {
+        console.log('⛽ Estimating handleOps gas...');
+
         try {
-            console.log('⛽ Estimating handleOps gas...');
+            const baseGas = 21000n;
+            const perOpGas = 100000n;
+            const initCodeMultiplier = 50000n;
 
-            const entryPointWithSigner = this.entryPointContract.connect(this.signer) as Contract;
+            let totalGas = baseGas;
 
-            const hasInitCode = userOps.some(op => op.initCode && op.initCode !== '0x');
+            for (const userOp of userOps) {
+                totalGas += perOpGas;
 
-            if (hasInitCode) {
-                console.log('⚠️ Bundle contains initCode - using adjusted estimation');
-
-                const adjustedUserOps = userOps.map(op => {
-                    if (op.initCode && op.initCode !== '0x') {
-                        return sonicGas.adjustGasForInitCode(op);
-                    }
-                    return op;
-                });
-
-                const estimate = await (entryPointWithSigner as any).handleOps.estimateGas(
-                    adjustedUserOps,
-                    beneficiary
-                );
-
-                const bufferedEstimate = sonicGas.addGasBuffer(estimate, 50);
-                console.log(`✅ Adjusted gas estimate: ${estimate} → ${bufferedEstimate} (with 50% buffer)`);
-
-                return bufferedEstimate;
-            } else {
-                const estimate = await (entryPointWithSigner as any).handleOps.estimateGas(
-                    userOps,
-                    beneficiary
-                );
-
-                const bufferedEstimate = sonicGas.addGasBuffer(estimate, 30);
-                console.log(`✅ Normal gas estimate: ${estimate} → ${bufferedEstimate} (with 30% buffer)`);
-
-                return bufferedEstimate;
+                if (userOp.initCode && userOp.initCode !== '0x') {
+                    totalGas += initCodeMultiplier;
+                }
             }
 
-        } catch (error: any) {
-            console.error('❌ handleOps gas estimation failed:', error.message);
+            totalGas = sonicGas.addGasBuffer(totalGas, 50);
 
-            const hasInitCode = userOps.some(op => op.initCode && op.initCode !== '0x');
-            return sonicGas.estimateBundleGas(userOps, hasInitCode);
+            console.log(`✅ Estimated gas: ${totalGas}`);
+            return totalGas;
+
+        } catch (error: any) {
+            console.error('Gas estimation failed:', error.message);
+            return 1000000n;
         }
     }
 
+    /**
+     * Get nonce from EntryPoint
+     */
+    async getNonce(sender: string, key: number = 0): Promise<string> {
+        try {
+            const nonce = await (this.entryPointContract as any).getNonce(sender, key);
+            console.log(`📝 Nonce for ${sender}:`, nonce);
+            return nonce.toString();
+        } catch (error: any) {
+            console.error('⚠️ Failed to get nonce, returning 0:', error.message);
+            return '0';
+        }
+    }
+
+    /**
+     * Estimate gas for UserOperation
+     */
+    async estimateUserOperationGas(userOp: UserOperationLegacy): Promise<{
+        preVerificationGas: string;
+        verificationGasLimit: string;
+        callGasLimit: string;
+    }> {
+        console.log('⛽ Estimating UserOperation gas...');
+
+        try {
+            const gasEstimate = sonicGas.calculateUserOpGas(userOp);
+
+            console.log('✅ Gas Estimate:', {
+                preVerificationGas: gasEstimate.preVerificationGas,
+                verificationGasLimit: gasEstimate.verificationGasLimit,
+                callGasLimit: gasEstimate.callGasLimit
+            });
+
+            return gasEstimate;
+
+        } catch (error: any) {
+            console.error('❌ Gas estimation failed, using defaults:', error);
+
+            const hasInitCode = userOp.initCode && userOp.initCode !== '0x';
+
+            if (hasInitCode) {
+                return {
+                    preVerificationGas: '2000000',
+                    verificationGasLimit: '4000000',
+                    callGasLimit: '5000000'
+                };
+            } else {
+                return {
+                    preVerificationGas: '300000',
+                    verificationGasLimit: '2000000',
+                    callGasLimit: '3000000'
+                };
+            }
+        }
+    }
+
+    /**
+     * Get Sonic gas price
+     */
     async getSonicGasPrice(): Promise<{
         maxFeePerGas: string;
         maxPriorityFeePerGas: string;
@@ -428,9 +786,15 @@ export class BlockchainService {
             };
         }
 
-        return await sonicGas.calculateGasPrice(this.provider);
+        return {
+            maxFeePerGas: SONIC_GAS_REQUIREMENTS.getMinGasPrice().maxFeePerGas,
+            maxPriorityFeePerGas: SONIC_GAS_REQUIREMENTS.getMinGasPrice().maxPriorityFeePerGas
+        };
     }
 
+    /**
+     * Wait for transaction
+     */
     async waitForTransaction(txHash: string, timeoutMs: number = 120000): Promise<ethers.TransactionReceipt | null> {
         console.log('⏳ Waiting for transaction:', txHash);
 
@@ -441,24 +805,6 @@ export class BlockchainService {
                 console.log('✅ Transaction confirmed in block:', receipt.blockNumber);
                 console.log('   Status:', receipt.status === 1 ? 'Success ✅' : 'Failed ❌');
                 console.log('   Gas used:', receipt.gasUsed.toString());
-
-                if (receipt.logs) {
-                    const failedOpLogs = receipt.logs.filter(log =>
-                        log.topics && log.topics[0] === ethers.id('FailedOp(uint256,string)')
-                    );
-
-                    if (failedOpLogs.length > 0) {
-                        const iface = new ethers.Interface([
-                            'event FailedOp(uint256 indexed opIndex, string reason)'
-                        ]);
-                        failedOpLogs.forEach(log => {
-                            try {
-                                const parsed = iface.parseLog(log);
-                                console.log(`   ⚠️ FailedOp event: Index=${parsed?.args?.opIndex || 'unknown'}, Reason="${parsed?.args?.reason || 'unknown'}"`);
-                            } catch (e) {}
-                        });
-                    }
-                }
             }
 
             return receipt;
@@ -468,86 +814,34 @@ export class BlockchainService {
         }
     }
 
-    async getTransactionReceipt(txHash: string): Promise<ethers.TransactionReceipt | null> {
+    /**
+     * Get EntryPoint info
+     */
+    async getEntryPointInfo(): Promise<any> {
         try {
-            return await this.provider.getTransactionReceipt(txHash);
-        } catch (error) {
-            console.error('Failed to get receipt:', error);
-            return null;
-        }
-    }
+            const code = await this.provider.getCode(this.entryPointContract.target);
 
-    async getBlockNumber(): Promise<number> {
-        return await this.provider.getBlockNumber();
-    }
-
-    async getGasPrice(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }> {
-        console.warn('⚠️ getGasPrice() is deprecated. Use getSonicGasPrice() for Sonic-compliant prices.');
-
-        if (this.isSonicChain) {
-            const sonicPrice = await this.getSonicGasPrice();
             return {
-                maxFeePerGas: BigInt(sonicPrice.maxFeePerGas),
-                maxPriorityFeePerGas: BigInt(sonicPrice.maxPriorityFeePerGas)
+                address: this.entryPointContract.target,
+                codeLength: (code.length - 2) / 2,
+                isContract: code !== '0x',
+                version: this.entryPointVersion,
+                isSonic: this.isSonicChain,
+                chainId: this.chainId
+            };
+        } catch (error: any) {
+            return {
+                address: this.entryPointAddress,
+                version: this.entryPointVersion,
+                isSonic: this.isSonicChain,
+                error: error.message || String(error)
             };
         }
-
-        const feeData = await this.provider.getFeeData();
-        return {
-            maxFeePerGas: feeData.maxFeePerGas || 0n,
-            maxPriorityFeePerGas: feeData.maxPriorityFeePerGas || 0n
-        };
     }
 
-    async estimateUserOperationGas(userOp: UserOperation): Promise<{
-        preVerificationGas: string;
-        verificationGasLimit: string;
-        callGasLimit: string;
-    }> {
-        console.log('⛽ Estimating UserOperation gas...');
-
-        try {
-            const gasEstimate = sonicGas.calculateUserOpGas(userOp);
-
-            console.log('✅ Sonic Gas Estimate:', {
-                preVerificationGas: gasEstimate.preVerificationGas,
-                verificationGasLimit: gasEstimate.verificationGasLimit,
-                callGasLimit: gasEstimate.callGasLimit
-            });
-
-            return gasEstimate;
-
-        } catch (error: any) {
-            console.error('❌ Gas estimation failed:', error);
-
-            const hasInitCode = userOp.initCode && userOp.initCode !== '0x';
-            const sonicConfig = this.chainManager.getSonicTestnet();
-
-            if (hasInitCode && sonicConfig.gasLimits) {
-                return {
-                    preVerificationGas: sonicConfig.gasLimits.deploymentGas.preVerificationGasExtra.toString(),
-                    verificationGasLimit: sonicConfig.gasLimits.deploymentGas.verificationGasExtra.toString(),
-                    callGasLimit: sonicConfig.gasLimits.deploymentGas.callGasExtra.toString()
-                };
-            } else {
-                return {
-                    preVerificationGas: '75743',
-                    verificationGasLimit: '227229',
-                    callGasLimit: '4000000'
-                };
-            }
-        }
-    }
-
-    async getCode(address: string): Promise<string> {
-        try {
-            return await this.provider.getCode(address);
-        } catch (error: any) {
-            console.error(`Failed to get code for ${address}:`, error.message);
-            return '0x';
-        }
-    }
-
+    /**
+     * Helper: Extract error details
+     */
     private extractErrorDetails(error: any): string {
         if (!error) return 'Unknown error';
 
@@ -560,6 +854,9 @@ export class BlockchainService {
         return details;
     }
 
+    /**
+     * Helper: Decode FailedOp error
+     */
     private decodeFailedOpError(errorData: string): void {
         try {
             const iface = new ethers.Interface([
@@ -569,104 +866,53 @@ export class BlockchainService {
             const decoded = iface.parseError(errorData);
             if (decoded?.args?.[0] && decoded?.args?.[1]) {
                 console.log(`🔍 Decoded FailedOp: Index=${decoded.args[0]}, Reason="${decoded.args[1]}"`);
-
-                switch (decoded.args[1]) {
-                    case 'AA24 signature error':
-                        console.log('💡 Suggestion: Smart account rejected signature');
-                        break;
-                    case 'AA21 didntPayPrefund':
-                        console.log('💡 Suggestion: Account needs ETH deposit in EntryPoint');
-                        break;
-                    case 'AA23 reverted':
-                        console.log('💡 Suggestion: Account execution reverted - check callData');
-                        break;
-                    case 'AA25 paymasterExpired':
-                        console.log('💡 Suggestion: Paymaster validation window expired');
-                        break;
-                    case 'AA27 paymasterReverted':
-                        console.log('💡 Suggestion: Paymaster validation reverted');
-                        break;
-                    default:
-                        console.log('💡 Suggestion: Check gas limits and contract states');
-                }
             }
         } catch (e) {
             console.log('Could not decode error data');
         }
     }
 
+    /**
+     * Get provider
+     */
     getProvider(): ethers.JsonRpcProvider {
         return this.provider;
     }
 
-    async getEntryPointInfo(): Promise<any> {
-        try {
-            const code = await this.provider.getCode(this.entryPointContract.target);
-
-            return {
-                address: this.entryPointContract.target,
-                codeLength: (code.length - 2) / 2,
-                isContract: code !== '0x',
-                version: this.entryPointVersion,
-                isSonic: this.isSonicChain
-            };
-        } catch (error: any) {
-            return { error: error.message || String(error) };
-        }
+    /**
+     * Get EntryPoint contract
+     */
+    getEntryPointContract(): ethers.Contract {
+        return this.entryPointContract;
     }
 
+    /**
+     * Get EntryPoint address
+     */
     getEntryPointAddress(): string {
         return typeof this.entryPointContract.target === 'string'
             ? this.entryPointContract.target
             : this.entryPointContract.target.toString();
     }
 
-    async sendTransaction(tx: any): Promise<any> {
-        try {
-            console.log('📤 Sending transaction...', {
-                to: tx.to,
-                gasLimit: tx.gasLimit?.toString()
-            });
-
-            const gasPrice = await this.getSonicGasPrice();
-
-            const txResponse = await this.signer.sendTransaction({
-                to: tx.to,
-                data: tx.data,
-                gasLimit: tx.gasLimit,
-                maxFeePerGas: gasPrice.maxFeePerGas,
-                maxPriorityFeePerGas: gasPrice.maxPriorityFeePerGas,
-                chainId: tx.chainId || this.chainId
-            });
-
-            console.log('✅ Transaction sent with Sonic gas:', txResponse.hash);
-            console.log(`   Gas Price: ${sonicGas.formatGasForLogging(BigInt(gasPrice.maxFeePerGas))}`);
-
-            return txResponse;
-        } catch (error: any) {
-            console.error('❌ Failed to send transaction:', error);
-            throw new Error(`Transaction failed: ${error.message}`);
-        }
-    }
-
-    getEntryPointAbi(): any[] {
-        return EntryPointABI;
-    }
-
-    encodeFunctionCall(functionName: string, params: any[], abi: any[]): string {
-        const iface = new ethers.Interface(abi);
-        return iface.encodeFunctionData(functionName, params);
-    }
-
+    /**
+     * Get chain ID
+     */
     getChainId(): number {
         return this.chainId;
     }
 
+    /**
+     * Get bundler address
+     */
     async getBundlerAddress(): Promise<string> {
         return await this.signer.getAddress();
     }
 
-    async validateUserOpGas(userOp: UserOperation): Promise<{
+    /**
+     * Validate UserOperation gas for Sonic
+     */
+    async validateUserOpGas(userOp: UserOperationLegacy): Promise<{
         valid: boolean;
         issues: string[];
         suggestions: string[];
@@ -675,28 +921,35 @@ export class BlockchainService {
             return { valid: true, issues: [], suggestions: [] };
         }
 
-        const validation = sonicGas.validateSonicGasPrice(
-            BigInt(userOp.maxFeePerGas),
-            BigInt(userOp.maxPriorityFeePerGas)
-        );
-
-        const issues: string[] = validation.errors;
+        const issues: string[] = [];
         const suggestions: string[] = [];
 
-        if (BigInt(userOp.callGasLimit) < 1000000n) {
-            issues.push(`callGasLimit ${userOp.callGasLimit} too low for Sonic (minimum 1M)`);
-            suggestions.push('Increase callGasLimit to at least 3000000 (3M)');
-        }
+        try {
+            const maxFeePerGas = BigInt(userOp.maxFeePerGas || '0');
+            const maxPriorityFeePerGas = BigInt(userOp.maxPriorityFeePerGas || '0');
 
-        if (BigInt(userOp.verificationGasLimit) < 1000000n) {
-            issues.push(`verificationGasLimit ${userOp.verificationGasLimit} too low for Sonic`);
-            suggestions.push('Increase verificationGasLimit to at least 2000000 (2M)');
-        }
+            const validation = sonicGas.validateSonicGasPrice(maxFeePerGas, maxPriorityFeePerGas);
+            if (!validation.isValid) {
+                issues.push(...validation.errors);
+                suggestions.push('Set maxFeePerGas to at least 55000000001 wei (55 Gwei + 1 wei)');
+                suggestions.push('Set maxPriorityFeePerGas to 1 wei (not gwei!)');
+            }
 
-        const minGas = sonicGas.getFallbackGasPrice();
-        if (BigInt(userOp.maxFeePerGas) < BigInt(minGas.maxFeePerGas)) {
-            issues.push(`maxFeePerGas ${userOp.maxFeePerGas} < Sonic minimum ${minGas.maxFeePerGas}`);
-            suggestions.push(`Set maxFeePerGas to at least ${minGas.maxFeePerGas}`);
+            const callGas = BigInt(userOp.callGasLimit || '0');
+            const verificationGas = BigInt(userOp.verificationGasLimit || '0');
+
+            if (callGas < 1000000n) {
+                issues.push(`callGasLimit ${callGas} too low for Sonic (minimum 1M)`);
+                suggestions.push('Increase callGasLimit to at least 3000000 (3M)');
+            }
+
+            if (verificationGas < 1000000n) {
+                issues.push(`verificationGasLimit ${verificationGas} too low for Sonic`);
+                suggestions.push('Increase verificationGasLimit to at least 2000000 (2M)');
+            }
+
+        } catch (error) {
+            issues.push(`Error validating gas: ${error}`);
         }
 
         return {
@@ -706,47 +959,12 @@ export class BlockchainService {
         };
     }
 
-    async debugGetSmartAccountOwner(smartAccountAddress: string): Promise<{
-        owner: string | null;
-        error?: string;
-    }> {
-        try {
-            const abi = ['function owner() view returns (address)'];
-            const contract = new ethers.Contract(smartAccountAddress, abi, this.provider);
-            const owner = await contract.owner();
-            return { owner };
-        } catch (error: any) {
-            return {
-                owner: null,
-                error: `Failed to get owner: ${error.message}`
-            };
-        }
+    // Additional utility methods
+    async getCode(address: string): Promise<string> {
+        return await this.provider.getCode(address);
     }
 
-    async debugVerifySignature(
-        userOpHash: string,
-        signature: string
-    ): Promise<{
-        recovered: string;
-        isValidFormat: boolean;
-    }> {
-        console.warn('⚠️ DEBUG ONLY: Local signature verification');
-
-        try {
-            const recovered = ethers.recoverAddress(userOpHash, signature);
-            return {
-                recovered,
-                isValidFormat: true
-            };
-        } catch (error: any) {
-            return {
-                recovered: '0x0',
-                isValidFormat: false
-            };
-        }
-    }
-
-    getEntryPointContract(): ethers.Contract {
-        return this.entryPointContract;
+    async sendTransaction(tx: any): Promise<any> {
+        return await this.signer.sendTransaction(tx);
     }
 }

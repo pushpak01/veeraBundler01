@@ -15,7 +15,6 @@
     "format": "prettier --write src/**/*.ts"
   },
   "dependencies": {
-    "@account-abstraction/contracts": "^0.8.0",
     "axios": "1.6.2",
     "body-parser": "1.20.2",
     "compression": "1.7.4",

@@ -1,3 +1,4 @@
+// src/mempool/MempoolManager.ts - COMPLETE VERSION
 import { UserOperation } from '../types';
 import { DatabaseManager } from '../database/DatabaseManager';
 
@@ -28,7 +29,7 @@ export class MempoolManager {
     private async loadFromDatabase(): Promise<void> {
         try {
             const pendingOps = await this.db.getPendingUserOperations();
-            
+
             for (const op of pendingOps) {
                 const userOp: UserOperation = {
                     sender: op.sender,
@@ -45,7 +46,7 @@ export class MempoolManager {
                 };
 
                 this.inMemoryMempool.set(op.user_op_hash, userOp);
-                
+
                 // Track nonces
                 const sender = userOp.sender.toLowerCase();
                 const nonces = this.senderNonces.get(sender) || new Set();
@@ -69,7 +70,7 @@ export class MempoolManager {
 
     async add(userOp: UserOperation, userOpHash: string, entryPoint?: string): Promise<void> {
         const sender = userOp.sender.toLowerCase();
-        
+
         // Check for duplicates
         if (this.inMemoryMempool.has(userOpHash)) {
             throw new Error('UserOperation already in mempool');
@@ -83,7 +84,7 @@ export class MempoolManager {
 
         // Add to in-memory cache
         this.inMemoryMempool.set(userOpHash, userOp);
-        
+
         // Update nonce tracking
         const nonces = existingNonces || new Set();
         nonces.add(userOp.nonce);
@@ -101,6 +102,11 @@ export class MempoolManager {
         await this.db.saveUserOperation(userOp, userOpHash);
     }
 
+    // ✅ ADD THIS METHOD - Required by SendUserOperationMethod
+    async addUserOperation(userOp: UserOperation, userOpHash: string, entryPoint: string): Promise<void> {
+        await this.add(userOp, userOpHash, entryPoint);
+    }
+
     get(userOpHash: string): UserOperation | undefined {
         return this.inMemoryMempool.get(userOpHash);
     }
@@ -110,7 +116,7 @@ export class MempoolManager {
         if (userOp) {
             // Remove from in-memory cache
             this.inMemoryMempool.delete(userOpHash);
-            
+
             const sender = userOp.sender.toLowerCase();
             const nonces = this.senderNonces.get(sender);
             if (nonces) {
@@ -122,7 +128,7 @@ export class MempoolManager {
 
             // Update pending ops status
             this.updateUserOpStatus(userOpHash, 'removed');
-            
+
             // Update database status
             await this.db.updateUserOperationStatus(userOpHash, 'removed');
         }
@@ -131,7 +137,7 @@ export class MempoolManager {
     async markAsSubmitted(userOpHash: string, txHash: string): Promise<void> {
         // Update pending ops status
         this.updateUserOpStatus(userOpHash, 'bundled', txHash);
-        
+
         // Update database
         await this.db.updateUserOperationStatus(userOpHash, 'submitted', txHash);
     }
@@ -145,13 +151,13 @@ export class MempoolManager {
             gasUsed,
             gasCost
         );
-        
+
         // Update pending ops status
         this.updateUserOpStatus(userOpHash, 'confirmed');
-        
+
         // Remove from in-memory cache after confirmation
         this.inMemoryMempool.delete(userOpHash);
-        
+
         const userOp = this.inMemoryMempool.get(userOpHash);
         if (userOp) {
             const sender = userOp.sender.toLowerCase();
@@ -172,10 +178,10 @@ export class MempoolManager {
             undefined,
             errorMessage
         );
-        
+
         // Update pending ops status
         this.updateUserOpStatus(userOpHash, 'failed');
-        
+
         // Remove from in-memory cache
         this.inMemoryMempool.delete(userOpHash);
     }
@@ -192,10 +198,10 @@ export class MempoolManager {
 
     getPendingUserOperations(entryPoint?: string): any[] {
         // Filter by entry point if specified
-        const filtered = entryPoint 
+        const filtered = entryPoint
             ? this.pendingOps.filter(op => op.entryPoint === entryPoint)
             : this.pendingOps;
-        
+
         // Return only pending ops
         return filtered.filter(op => op.status === 'pending')
             .map(pendingOp => {
@@ -221,37 +227,37 @@ export class MempoolManager {
 
     getStatsByEntryPoint(): Record<string, number> {
         const stats: Record<string, number> = {};
-        
+
         this.pendingOps.forEach(op => {
             if (op.status === 'pending' && op.entryPoint) {
                 stats[op.entryPoint] = (stats[op.entryPoint] || 0) + 1;
             }
         });
-        
+
         return stats;
     }
 
     updateUserOpStatus(hash: string, status: string, txHash?: string): boolean {
         const opIndex = this.pendingOps.findIndex(op => op.hash === hash);
-        
+
         if (opIndex === -1) {
             return false;
         }
-        
+
         this.pendingOps[opIndex].status = status;
         this.pendingOps[opIndex].bundledAt = new Date().toISOString();
-        
+
         if (txHash) {
             this.pendingOps[opIndex].transactionHash = txHash;
         }
-        
+
         // If bundled or failed, move to history after some time
         if (status === 'bundled' || status === 'failed' || status === 'confirmed' || status === 'removed') {
             setTimeout(() => {
                 this.moveToHistory(hash);
             }, 5000);
         }
-        
+
         return true;
     }
 
@@ -260,7 +266,7 @@ export class MempoolManager {
         if (opIndex !== -1) {
             const [op] = this.pendingOps.splice(opIndex, 1);
             this.historyOps.push(op);
-            
+
             // Keep history size manageable
             if (this.historyOps.length > 1000) {
                 this.historyOps = this.historyOps.slice(-500);

@@ -1,301 +1,224 @@
+// src/rpc/methods/eth_sendUserOperation.ts - COMPLETE FIXED v0.8.28
+import { UserOperationLegacy, packUserOp, validateUserOpForPacking } from '../../types/index';
 import { UserOperationValidator } from '../../validation/UserOperationValidator';
 import { MempoolManager } from '../../mempool/MempoolManager';
 import { MetricsCollector } from '../../monitoring/MetricsCollector';
-import { UserOperation } from '../../types/index';
-import { ethers } from 'ethers';
-import { sonicGas } from '../../gas/SonicGasCalculator';
-import { ChainManager } from '../../config/chains';
 
 export class SendUserOperationMethod {
-    private chainManager: ChainManager;
-    private isSonicChain: boolean;
-
     constructor(
         private validator: UserOperationValidator,
         private mempool: MempoolManager,
         private metrics: MetricsCollector,
         private entryPointAddress: string
-    ) {
-        this.chainManager = ChainManager.getInstance();
-        this.isSonicChain = entryPointAddress.toLowerCase() === '0xd8d429fe93230ac840c1ee3dde76f15c6a265538';
-    }
+    ) {}
 
-    async execute(params: any[]): Promise<any> {
-        const startTime = Date.now();
+    async execute(params: any[]): Promise<string> {
         console.log('\n🚀 eth_sendUserOperation called');
 
-        try {
-            if (params.length < 2) {
-                throw {
-                    code: -32602,
-                    message: 'Invalid params: expected [userOp, entryPoint]'
-                };
-            }
-
-            const [userOp, entryPoint] = params;
-
-            console.log('📥 Received UserOperation:');
-            console.log('   Sender:', userOp.sender);
-            console.log('   Nonce:', userOp.nonce);
-            console.log('   EntryPoint:', entryPoint);
-            console.log('   Has paymaster:', !!(userOp.paymasterAndData && userOp.paymasterAndData !== '0x'));
-            console.log('   Signature length:', (userOp.signature?.length || 2) - 2, 'bytes');
-
-            // Validate entry point
-            if (entryPoint.toLowerCase() !== this.entryPointAddress.toLowerCase()) {
-                console.error('❌ Invalid EntryPoint:', {
-                    received: entryPoint,
-                    expected: this.entryPointAddress
-                });
-
-                throw {
-                    code: -32500,
-                    message: `Unsupported EntryPoint. Expected: ${this.entryPointAddress}`
-                };
-            }
-
-            // Validate Sonic gas price
-            if (this.isSonicChain) {
-                console.log('🔥 Validating Sonic gas requirements...');
-                const gasValidation = this.validateSonicGasPrice(userOp);
-                if (!gasValidation.isValid) {
-                    console.error('❌ Sonic gas validation failed:', gasValidation.errors);
-                    throw {
-                        code: -32501,
-                        message: 'UserOperation gas price does not meet Sonic requirements',
-                        data: {
-                            errors: gasValidation.errors,
-                            requirements: {
-                                minTotal: '55000000001 wei (55 Gwei + 1 wei)',
-                                suggestion: 'Set maxFeePerGas to at least 55000000001'
-                            }
-                        }
-                    };
-                }
-                console.log('✅ Sonic gas validation passed');
-            }
-
-            // Format UserOperation
-            const userOpFormatted = this.formatUserOperation(userOp);
-
-            // Enhanced logging for paymaster
-            if (userOpFormatted.paymasterAndData && userOpFormatted.paymasterAndData !== '0x') {
-                const paymasterData = userOpFormatted.paymasterAndData.slice(2);
-                if (paymasterData.length >= 40) {
-                    const paymasterAddress = '0x' + paymasterData.slice(0, 40);
-                    const signatureStart = 64; // address(40) + validUntil(12) + validAfter(12)
-                    const hasSignature = paymasterData.length >= 194;
-                    
-                    console.log('🔍 Paymaster analysis:', {
-                        address: paymasterAddress,
-                        validUntil: '0x' + paymasterData.slice(40, 52),
-                        validAfter: '0x' + paymasterData.slice(52, 64),
-                        hasSignature,
-                        signatureLength: hasSignature ? (paymasterData.length - 64) / 2 : 0
-                    });
-                }
-            }
-
-            // Validate UserOperation
-            console.log('\n🔍 Validating UserOperation...');
-            const validation = await this.validator.validate(userOpFormatted);
-
-            if (!validation.isValid) {
-                console.error('❌ UserOperation validation failed:', validation.error);
-                console.error('❌ Validation details:', validation.validationData);
-
-                this.metrics.recordError('validation_failed', 'SendUserOperationMethod', validation.error);
-
-                throw {
-                    code: -32500,
-                    message: 'UserOperation validation failed',
-                    data: {
-                        error: validation.error,
-                        userOpHash: validation.userOpHash,
-                        suggestion: validation.validationData?.suggestion,
-                        errorCode: validation.validationData?.errorCode,
-                        details: validation.validationData
-                    }
-                };
-            }
-
-            console.log('✅✅✅ Validation passed!');
-            console.log('📝 UserOp Hash:', validation.userOpHash);
-
-            // Add to mempool
-            console.log('📥 Adding to mempool...');
-            await this.mempool.add(userOpFormatted, validation.userOpHash!);
-
-            console.log('🎯 UserOperation added to mempool successfully');
-
-            return validation.userOpHash;
-
-        } catch (error: any) {
-            console.error('\n❌ eth_sendUserOperation error:', error.message || error);
-            if (error.data) {
-                console.error('❌ Error data:', JSON.stringify(error.data, null, 2));
-            }
-            this.metrics.recordError('execution_failed', 'SendUserOperationMethod', error.message);
-            throw error;
-        } finally {
-            const duration = Date.now() - startTime;
-            console.log(`⏱️  eth_sendUserOperation executed in ${duration}ms\n`);
+        if (params.length < 2) {
+            throw {
+                code: -32602,
+                message: 'Invalid params: expected [userOp, entryPoint]'
+            };
         }
+
+        const [userOp, entryPoint] = params;
+
+        console.log('📥 Received UserOperation (legacy format from client):');
+        console.log('   Sender:', userOp.sender);
+        console.log('   Nonce:', userOp.nonce);
+        console.log('   EntryPoint:', entryPoint);
+        console.log('   Has paymaster:', userOp.paymasterAndData && userOp.paymasterAndData !== '0x' ? true : false);
+        console.log('   Signature length:', (userOp.signature?.length || 2) - 2, 'bytes');
+
+        // Validate entry point matches
+        if (entryPoint.toLowerCase() !== this.entryPointAddress.toLowerCase()) {
+            throw {
+                code: -32602,
+                message: `Unsupported entry point. Expected: ${this.entryPointAddress}, Got: ${entryPoint}`
+            };
+        }
+
+        // Format UserOperation to legacy format (for internal use)
+        console.log('🔧 Formatting UserOperation...');
+        const formattedUserOp = this.formatUserOpForInternal(userOp);
+
+        // Validate it can be packed
+        const packingValidation = validateUserOpForPacking(formattedUserOp, 14601);
+        if (!packingValidation.isValid) {
+            throw {
+                code: -32602,
+                message: `Invalid UserOperation format: ${packingValidation.errors.join(', ')}`,
+                data: { errors: packingValidation.errors }
+            };
+        }
+
+        console.log('✅ Formatted UserOperation:');
+        console.log('   maxFeePerGas:', formattedUserOp.maxFeePerGas);
+        console.log('   maxPriorityFeePerGas:', formattedUserOp.maxPriorityFeePerGas);
+        console.log('   callGasLimit:', formattedUserOp.callGasLimit);
+        console.log('   verificationGasLimit:', formattedUserOp.verificationGasLimit);
+
+        // Record metrics
+        this.metrics.recordUserOpReceived(formattedUserOp);
+
+        // Validate UserOperation
+        console.log('\n🔍 Validating UserOperation...');
+        const validationResult = await this.validator.validate(formattedUserOp);
+
+        if (!validationResult.isValid) {
+            this.metrics.recordUserOpValidation('failed', 'rejected');
+
+            throw {
+                code: -32500,
+                message: validationResult.error || 'Validation failed',
+                data: validationResult.validationData
+            };
+        }
+
+        // Add to mempool
+        const userOpHash = validationResult.userOpHash!;
+        await this.mempool.add(formattedUserOp, userOpHash, this.entryPointAddress);
+
+        this.metrics.recordUserOpValidation('success');
+
+        console.log(`✅ UserOperation validated and added to mempool`);
+        console.log(`   UserOp Hash: ${userOpHash}`);
+
+        // DEBUG: Show packed format
+        console.log('\n🔧 DEBUG - Packed format (for EntryPoint v0.8.28):');
+        const packed = packUserOp(formattedUserOp);
+        console.log('   accountGasLimits:', packed.accountGasLimits);
+        console.log('   gasFees:', packed.gasFees);
+
+        return userOpHash;
     }
 
-    private formatUserOperation(userOp: any): UserOperation {
-        const formatted: UserOperation = {
-            sender: this.ensureHex(userOp.sender, true).toLowerCase(),
-            nonce: this.ensureHex(userOp.nonce),
-            initCode: this.ensureHex(userOp.initCode || '0x'),
-            callData: this.ensureHex(userOp.callData || '0x'),
-            callGasLimit: this.ensureHex(userOp.callGasLimit || '0x3d0900'),
-            verificationGasLimit: this.ensureHex(userOp.verificationGasLimit || '0x227229'),
-            preVerificationGas: this.ensureHex(userOp.preVerificationGas || '0x75743'),
-            maxFeePerGas: this.ensureHex(userOp.maxFeePerGas || '0x0cce416601'),
-            maxPriorityFeePerGas: this.ensureHex(userOp.maxPriorityFeePerGas || '0x01'),
-            paymasterAndData: this.ensureHex(userOp.paymasterAndData || '0x'),
-            signature: this.ensureHex(userOp.signature || '0x')
+    async estimateGas(params: any[]): Promise<any> {
+        if (params.length < 2) {
+            throw {
+                code: -32602,
+                message: 'Invalid params: expected [userOp, entryPoint]'
+            };
+        }
+
+        const [userOp, entryPoint] = params;
+
+        if (entryPoint.toLowerCase() !== this.entryPointAddress.toLowerCase()) {
+            throw {
+                code: -32602,
+                message: `Unsupported entry point. Expected: ${this.entryPointAddress}`
+            };
+        }
+
+        const formattedUserOp = this.formatUserOpForInternal(userOp);
+        const gasEstimate = await this.validator.estimateGas(formattedUserOp);
+
+        return gasEstimate;
+    }
+
+    /**
+     * Convert RPC UserOperation to internal legacy format
+     * (Clients send legacy format, we convert to packed for EntryPoint)
+     */
+    private formatUserOpForInternal(userOp: any): UserOperationLegacy {
+        // Helper function to convert hex to decimal string
+        const hexToDecimalString = (value: any): string => {
+            if (!value && value !== 0 && value !== '0') {
+                return '0';
+            }
+
+            try {
+                if (typeof value === 'string') {
+                    if (value.startsWith('0x')) {
+                        return BigInt(value).toString();
+                    }
+                    // Check if it's already decimal
+                    const decimal = BigInt(value);
+                    return decimal.toString();
+                } else if (typeof value === 'number' || typeof value === 'bigint') {
+                    return BigInt(value).toString();
+                }
+            } catch (error) {
+                console.warn(`Failed to convert value: ${value}, error: ${error}`);
+            }
+
+            return String(value || '0');
         };
 
-        console.log('📝 Formatted UserOperation:', {
-            sender: formatted.sender,
-            nonce: formatted.nonce,
-            callDataLength: ethers.dataLength(formatted.callData),
-            callGasLimit: formatted.callGasLimit,
-            maxFeePerGas: formatted.maxFeePerGas,
-            maxFeePerGasGwei: (BigInt(formatted.maxFeePerGas || '0') / 1000000000n).toString() + ' gwei',
-            signatureLength: (formatted.signature.length - 2) / 2,
-            paymasterDataLength: (formatted.paymasterAndData.length - 2) / 2
-        });
+        // Helper function to ensure valid hex
+        const ensureHex = (value: any, defaultValue: string = '0x'): string => {
+            if (!value) return defaultValue;
+            if (typeof value === 'string' && value.startsWith('0x')) {
+                return value;
+            }
+            // If it's not hex, assume it's already hex or convert to hex
+            return value;
+        };
+
+        const formatted: UserOperationLegacy = {
+            sender: (userOp.sender || '').toLowerCase(),
+            nonce: hexToDecimalString(userOp.nonce),
+            initCode: ensureHex(userOp.initCode),
+            callData: ensureHex(userOp.callData),
+            callGasLimit: hexToDecimalString(userOp.callGasLimit),
+            verificationGasLimit: hexToDecimalString(userOp.verificationGasLimit),
+            preVerificationGas: hexToDecimalString(userOp.preVerificationGas),
+            maxFeePerGas: hexToDecimalString(userOp.maxFeePerGas),
+            maxPriorityFeePerGas: hexToDecimalString(userOp.maxPriorityFeePerGas),
+            paymasterAndData: ensureHex(userOp.paymasterAndData),
+            signature: ensureHex(userOp.signature)
+        };
+
+        // Validate required fields
+        if (!formatted.sender || !ethers.isAddress(formatted.sender)) {
+            throw {
+                code: -32602,
+                message: `Invalid sender address: ${formatted.sender}`
+            };
+        }
+
+        if (!formatted.signature || formatted.signature === '0x' || formatted.signature.length < 132) {
+            throw {
+                code: -32602,
+                message: `Invalid or missing signature: ${formatted.signature}`
+            };
+        }
 
         return formatted;
     }
 
-    private ensureHex(value: any, isAddress: boolean = false): string {
-        if (!value && value !== 0) {
-            return '0x';
-        }
-
-        let strValue = String(value);
-
-        if (strValue.startsWith('0x')) {
-            strValue = strValue.slice(2);
-        }
-
-        if (strValue === '' || strValue === '0') {
-            return '0x';
-        }
-
-        if (isAddress) {
-            strValue = strValue.padStart(40, '0').slice(0, 40);
-            return `0x${strValue.toLowerCase()}`;
-        }
-
-        if (strValue.length % 2 !== 0) {
-            strValue = '0' + strValue;
-        }
-
-        return `0x${strValue.toLowerCase()}`;
+    /**
+     * Get Sonic gas requirements
+     */
+    async getSonicGasRequirements(): Promise<any> {
+        return this.validator.getSonicGasRequirements();
     }
 
-    async estimateGas(params: any[]): Promise<any> {
-        try {
-            if (params.length < 2) {
-                throw {
-                    code: -32602,
-                    message: 'Invalid params: expected [userOp, entryPoint]'
-                };
-            }
-
-            const [userOp, entryPoint] = params;
-
-            if (entryPoint.toLowerCase() !== this.entryPointAddress.toLowerCase()) {
-                throw {
-                    code: -32500,
-                    message: `Unsupported EntryPoint. Supported: ${this.entryPointAddress}`
-                };
-            }
-
-            const userOpFormatted = this.formatUserOperation(userOp);
-            const gasEstimate = await this.validator.estimateGas(userOpFormatted);
-
-            // Add Sonic gas info
-            if (this.isSonicChain) {
-                return {
-                    ...gasEstimate,
-                    sonicRequirements: {
-                        minGasPrice: '55000000001 wei (55 Gwei + 1 wei)',
-                        note: 'Sonic requires 55 Gwei base fee + 1 wei priority fee'
-                    }
-                };
-            }
-
-            return gasEstimate;
-
-        } catch (error: any) {
-            console.error('Gas estimation failed:', error);
-
-            // Sonic fallback
-            if (this.isSonicChain) {
-                return {
-                    preVerificationGas: '75743',
-                    verificationGasLimit: '227229',
-                    callGasLimit: '4000000',
-                    sonicRequirements: {
-                        minGasPrice: '55000000001',
-                        description: '55 Gwei + 1 wei minimum for Sonic'
-                    }
-                };
-            }
-
-            return {
-                preVerificationGas: '0xf4240',
-                verificationGasLimit: '0xf4240',
-                callGasLimit: '0xf4240'
+    /**
+     * Debug UserOperation
+     */
+    async debugUserOp(params: any[]): Promise<any> {
+        if (params.length < 2) {
+            throw {
+                code: -32602,
+                message: 'Invalid params: expected [userOp, entryPoint]'
             };
         }
-    }
 
-    private validateSonicGasPrice(userOp: any): {
-        isValid: boolean;
-        errors: string[];
-        warnings: string[];
-    } {
-        const errors: string[] = [];
-        const warnings: string[] = [];
+        const [userOp, entryPoint] = params;
 
-        try {
-            const maxFeePerGas = BigInt(this.ensureHex(userOp.maxFeePerGas || '0x0'));
-            const maxPriorityFeePerGas = BigInt(this.ensureHex(userOp.maxPriorityFeePerGas || '0x0'));
-
-            // Validate using Sonic calculator
-            const validation = sonicGas.validateSonicGasPrice(maxFeePerGas, maxPriorityFeePerGas);
-
-            if (!validation.isValid) {
-                errors.push(...validation.errors);
-            }
-
-            // Additional validations
-            const callGasLimit = BigInt(this.ensureHex(userOp.callGasLimit || '0x0'));
-            const verificationGasLimit = BigInt(this.ensureHex(userOp.verificationGasLimit || '0x0'));
-
-            if (callGasLimit < 1000000n) {
-                warnings.push(`callGasLimit ${callGasLimit} is low for Sonic (recommend ≥ 3M)`);
-            }
-            if (verificationGasLimit < 1000000n) {
-                warnings.push(`verificationGasLimit ${verificationGasLimit} is low for Sonic (recommend ≥ 2M)`);
-            }
-
-            return {
-                isValid: errors.length === 0,
-                errors,
-                warnings
+        if (entryPoint.toLowerCase() !== this.entryPointAddress.toLowerCase()) {
+            throw {
+                code: -32602,
+                message: `Unsupported entry point. Expected: ${this.entryPointAddress}`
             };
-
-        } catch (error: any) {
-            errors.push(`Failed to validate gas: ${error.message}`);
-            return { isValid: false, errors, warnings: [] };
         }
+
+        const formattedUserOp = this.formatUserOpForInternal(userOp);
+        return await this.validator.debugUserOp(formattedUserOp);
     }
 }
+
+// Import ethers for type checking
+import { ethers } from 'ethers';
